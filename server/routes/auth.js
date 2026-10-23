@@ -3,6 +3,7 @@ const express = require('express');
 const db = require('../db');
 const sessions = require('../sessions');
 const mailer = require('../mailer');
+const authBackend = require('../auth-backend');
 const { seedSampleGraph } = require('../onboarding');
 
 const router = express.Router();
@@ -47,6 +48,7 @@ const purgeTokens = db.prepare(
 );
 
 router.post('/request-link', async (req, res) => {
+  if (authBackend.backend() !== 'local') return res.status(403).json({ error: 'sign in through your organisation' });
   const email = String((req.body && req.body.email) || '').trim().toLowerCase();
   const ip = req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown';
 
@@ -108,11 +110,16 @@ router.get('/callback', (req, res) => {
   const consumed = consumeToken.run(new Date().toISOString(), row.token_hash);
   if (consumed.changes !== 1) return fail(); // lost a race
 
-  let user = db.prepare('SELECT id, email FROM users WHERE email = ?').get(row.email);
+  signIn(req, res, row.email);
+});
+
+// Find-or-create the user by email, start a session, go to the app. Returns the user id.
+function signIn(req, res, email, { redirect = '/' } = {}) {
+  let user = db.prepare('SELECT id, email FROM users WHERE email = ?').get(email);
   let isNew = false;
   if (!user) {
-    const info = db.prepare('INSERT INTO users (email) VALUES (?)').run(row.email);
-    user = { id: info.lastInsertRowid, email: row.email };
+    const info = db.prepare('INSERT INTO users (email) VALUES (?)').run(email);
+    user = { id: info.lastInsertRowid, email };
     isNew = true;
     seedSampleGraph(user.id);
   }
@@ -120,8 +127,61 @@ router.get('/callback', (req, res) => {
   const sessionId = sessions.create(user.id, req);
   res.cookie(sessions.SESSION_COOKIE, sessionId, sessions.COOKIE_OPTS);
   res.clearCookie(LEGACY_COOKIE, { path: '/' });
-  res.redirect(isNew ? '/?fresh=1' : '/');
+  res.redirect(isNew && redirect === '/' ? '/?fresh=1' : redirect);
+  return user.id;
+}
+
+// --- AUTH_BACKEND=appsystem (server/auth-backend.js) ---
+// state: a nonce in a short-lived cookie, echoed back by appsystem, so a callback this browser
+// did not start is refused. ?next= (a local path) survives the round trip in the same cookie.
+const STATE_COOKIE = 'nico_sso';
+const STATE_OPTS = { ...sessions.COOKIE_OPTS, maxAge: 10 * 60 * 1000, path: '/api/auth/appsystem' };
+
+router.get('/appsystem/start', (req, res) => {
+  if (authBackend.backend() !== 'appsystem') return res.redirect('/');
+  const state = crypto.randomBytes(24).toString('base64url');
+  const next = String(req.query.next || '');
+  const local = next.startsWith('/') && !next.startsWith('//') ? next : '/';
+  res.cookie(STATE_COOKIE, JSON.stringify({ state, next: local }), STATE_OPTS);
+  res.redirect(authBackend.authorizeUrl(state));
 });
+
+router.get('/appsystem/callback', (req, res, next) => appsystemCallback(req, res).catch(next));
+
+async function appsystemCallback(req, res) {
+  const fail = () => res.redirect('/?login=invalid');
+  if (authBackend.backend() !== 'appsystem') return fail();
+  let saved = {};
+  try {
+    saved = JSON.parse(cookieValue(req, STATE_COOKIE) || '{}');
+  } catch {
+    /* treated as missing */
+  }
+  res.clearCookie(STATE_COOKIE, { path: STATE_OPTS.path });
+  const state = String(req.query.state || '');
+  if (!saved.state || !state || saved.state.length !== state.length ||
+      !crypto.timingSafeEqual(Buffer.from(saved.state), Buffer.from(state))) return fail();
+
+  let identity;
+  try {
+    identity = await authBackend.redeem(String(req.query.code || ''));
+  } catch (err) {
+    console.error('[auth] appsystem login failed:', err.message);
+    return res.redirect('/?login=unavailable');
+  }
+  if (!identity || !identity.email) return fail();
+  const userId = signIn(req, res, String(identity.email).toLowerCase(), { redirect: saved.next || '/' });
+  authBackend.remember(userId, identity);
+  console.log(`[auth] appsystem login: ${identity.email} (tenant ${identity.tenant.slug})`);
+}
+
+function cookieValue(req, name) {
+  for (const part of String(req.headers.cookie || '').split(';')) {
+    const i = part.indexOf('=');
+    if (i > 0 && part.slice(0, i).trim() === name) return decodeURIComponent(part.slice(i + 1).trim());
+  }
+  return null;
+}
 
 // --- Session management ("signed-in devices" / log out everywhere) ---------
 // Mounted above the cookie gate, so guard on req.userId (set by resolveSession).

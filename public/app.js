@@ -6256,6 +6256,7 @@
     listenForWorkerUpdate();
     const sess = await api.getSession();
     if (!sess.user) {
+      loginAuth = sess.auth || loginAuth;
       showLogin();
       return;
     }
@@ -14139,19 +14140,40 @@
   // --- Login (passwordless magic link) ---
   const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 
+  // From GET /api/session (server/auth-backend.js): 'local' = mailed link,
+  // 'appsystem' = one button to the organisation's login, no email box.
+  let loginAuth = { backend: 'local' };
+
   function showLogin() {
     loginError.textContent = '';
     loginError.style.color = 'var(--danger)';
     loginOverlay.classList.remove('hidden');
-    loginEmail.focus();
+    const viaOrg = loginAuth.backend === 'appsystem';
+    loginEmail.classList.toggle('hidden', viaOrg);
+    loginOverlay.querySelector('.picker-hint').textContent = viaOrg
+      ? 'Sign in with the account your organisation gave you.'
+      : "Enter your email and we'll send you a login link. No password.";
+    loginBtn.textContent = viaOrg ? loginAuth.label : 'Email me a link';
+    if (!viaOrg) loginEmail.focus();
     const params = new URLSearchParams(location.search);
     if (params.get('login') === 'invalid') {
-      loginError.textContent = 'That login link was invalid or expired — request a new one.';
+      loginError.textContent = viaOrg
+        ? 'That sign-in did not work — try again.'
+        : 'That login link was invalid or expired — request a new one.';
+    } else if (params.get('login') === 'unavailable') {
+      loginError.textContent = 'Sign-in is unavailable right now — try again in a minute.';
     }
   }
 
   let linkSending = false;
   async function doLogin() {
+    if (loginAuth.backend === 'appsystem') {
+      const back = new URLSearchParams(location.search);
+      back.delete('login');
+      const next = location.pathname + (back.toString() ? `?${back}` : '');
+      location.href = `/api/auth/appsystem/start?next=${encodeURIComponent(next)}`;
+      return;
+    }
     if (linkSending) return;
     const email = loginEmail.value.trim();
     if (!EMAIL_RE.test(email)) {

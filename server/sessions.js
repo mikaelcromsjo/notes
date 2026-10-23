@@ -36,6 +36,7 @@ const deleteStmt = db.prepare('DELETE FROM sessions WHERE id = ?');
 const deleteOthersStmt = db.prepare(
   'DELETE FROM sessions WHERE user_id = ? AND id != ?'
 );
+const deleteAllStmt = db.prepare('DELETE FROM sessions WHERE user_id = ?');
 const deleteExpiredStmt = db.prepare('DELETE FROM sessions WHERE expires_at < ?');
 const listStmt = db.prepare(
   `SELECT id, created_at, last_seen_at, expires_at, ua, ip_hash
@@ -106,6 +107,11 @@ function destroyOthers(userId, keepId) {
   deleteOthersStmt.run(userId, keepId || '');
 }
 
+// Every session of the user (server/auth-backend.js: removed from appsystem).
+function destroyAll(userId) {
+  deleteAllStmt.run(userId);
+}
+
 function list(userId) {
   return listStmt.all(userId);
 }
@@ -130,6 +136,7 @@ module.exports = {
   resolve,
   destroy,
   destroyOthers,
+  destroyAll,
   list,
   sweepExpired,
   idFor,

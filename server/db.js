@@ -164,6 +164,10 @@ for (const [name, decl] of [['calendar_token', 'TEXT'], ['calendar_fetched_at', 
 }
 db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_calendar_token ON users(calendar_token)');
 
+// AUTH_BACKEND=appsystem (server/auth-backend.js): the appsystem tenant the user last logged
+// in through, for the periodic "still a member?" check. NULL = never logged in via appsystem.
+if (!userCols.some((c) => c.name === 'appsystem_tenant')) db.exec('ALTER TABLE users ADD COLUMN appsystem_tenant TEXT');
+
 // Digest prefs: an opt-in scheduled push/email of the user's agenda (today +
 // this week). server/digest-scheduler.js reads these hourly; the client owns
 // the schedule TZ the same way reminders do. cadence 'off' | 'daily' | 'weekly';

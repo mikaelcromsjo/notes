@@ -1,6 +1,7 @@
 const express = require('express');
 const db = require('../db');
 const sharesCore = require('../shares');
+const authBackend = require('../auth-backend');
 const sessions = require('../sessions');
 const { probableRoot } = require('../hierarchy');
 const { computeNeighbors } = require('../neighbors');
@@ -68,6 +69,10 @@ router.delete(
 router.get('/invites/accept', (req, res) => {
   try {
     const { userId, shareId } = sharesCore.acceptInvite(db, req.query.token);
+    // AUTH_BACKEND=appsystem: the invite adds the membership, but only appsystem logs anyone in
+    if (authBackend.backend() !== 'local') {
+      return res.redirect(`/api/auth/appsystem/start?next=${encodeURIComponent(`/?space=${shareId}`)}`);
+    }
     const sessionToken = sessions.create(userId, req);
     res.cookie(sessions.SESSION_COOKIE, sessionToken, sessions.COOKIE_OPTS);
     res.redirect(`/?space=${shareId}`);

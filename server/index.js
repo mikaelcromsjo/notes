@@ -8,6 +8,7 @@ const express = require('express');
 
 const db = require('./db');
 const sessions = require('./sessions');
+const authBackend = require('./auth-backend');
 const sessionRouter = require('./routes/session');
 const authRouter = require('./routes/auth');
 const notesRouter = require('./routes/notes');
@@ -110,6 +111,7 @@ function resolveSession(req, res, next) {
   if (sess) {
     req.userId = sess.user_id;
     req.sessionId = sess.id;
+    authBackend.recheck(sess.user_id);
     return next();
   }
 
