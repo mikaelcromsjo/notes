@@ -74,6 +74,12 @@
   const pickerContactEmail = document.getElementById('picker-contact-email');
   const pickerContactPickBtn = document.getElementById('picker-contact-pick-btn');
   const pickerAppUri = document.getElementById('picker-app-uri');
+  const pickerNewContent = document.getElementById('picker-new-content');
+  const pickerMenuRow = document.getElementById('picker-menu-row');
+  const pickerTagBtn = document.getElementById('picker-tag-btn');
+  const pickerPinBtn = document.getElementById('picker-pin-btn');
+  const pickerAlarmBtn = document.getElementById('picker-alarm-btn');
+  const pickerStatusBtn = document.getElementById('picker-status-btn');
 
   // Separate modal: only links the current note to an existing one (see
   // openLinkModal). #picker-overlay above only ever creates.
@@ -1894,6 +1900,29 @@
       return;
     }
 
+    if (e.kind === 'note.attachment') {
+      const id = idResolve(p.id);
+      if (isTmp(id)) throw httpErr(0, 'note not synced yet');
+      const fd = new FormData();
+      for (const [k, v] of Object.entries(p.fields || {})) fd.set(k, v);
+      if (p.blobKey) {
+        const rec = await store.get('blobs', p.blobKey);
+        if (!rec || !rec.blob) throw httpErr(0, 'upload data lost');
+        fd.set('file', rec.blob, rec.name || 'upload');
+      }
+      let res;
+      try {
+        res = await fetch(`/api/notes/${id}/attachment`, { method: 'PUT', body: fd });
+      } catch {
+        throw httpErr(0, 'offline');
+      }
+      if (!res.ok) throw httpErr(res.status, `HTTP ${res.status}`);
+      const note = await res.json().catch(() => null);
+      if (note && note.id != null) await cache.putNote(note);
+      if (p.blobKey) await store.del('blobs', p.blobKey).catch(() => {});
+      return;
+    }
+
     if (e.kind === 'nav') {
       const to = idResolve(p.to);
       if (isTmp(to)) return; // target never synced — drop
@@ -2146,7 +2175,9 @@
     return note;
   }
 
-  async function queueAttachment(parentId, formData) {
+  // An attachment FormData split for the outbox: the plain fields, and the
+  // file (if any) parked in the `blobs` store under `blobKey`.
+  async function parkAttachmentForm(formData) {
     const fields = {};
     let blob = null;
     let blobName = 'upload';
@@ -2158,14 +2189,32 @@
         fields[k] = v;
       }
     }
-    const type = fields.type || 'text';
-    const ts = new Date().toISOString();
-    const tmpId = `tmp:${genId()}`;
     let blobKey = null;
     if (blob && store) {
       blobKey = `blob:${genId()}`;
       await store.put('blobs', { key: blobKey, blob, name: blobName });
     }
+    return { fields, blobKey, blobName };
+  }
+
+  // What attachment_path reads as locally until the queued upload lands.
+  function pendingAttachmentPath(type, fields, blobKey) {
+    if (type === 'contact') {
+      return JSON.stringify({
+        name: fields.contactName || '',
+        phone: fields.contactPhone || '',
+        email: fields.contactEmail || '',
+      });
+    }
+    if (type === 'app') return fields.appUri || '';
+    return blobKey ? `blob-pending:${blobKey}` : null;
+  }
+
+  async function queueAttachment(parentId, formData) {
+    const { fields, blobKey, blobName } = await parkAttachmentForm(formData);
+    const type = fields.type || 'text';
+    const ts = new Date().toISOString();
+    const tmpId = `tmp:${genId()}`;
     const title =
       (fields.title && fields.title.trim()) ||
       (type === 'image'
@@ -2192,18 +2241,7 @@
       // syncs and the server's decrypted response overwrites it.
       lat: fields.lat != null ? Number(fields.lat) : null,
       lon: fields.lon != null ? Number(fields.lon) : null,
-      attachment_path:
-        type === 'contact'
-          ? JSON.stringify({
-              name: fields.contactName || '',
-              phone: fields.contactPhone || '',
-              email: fields.contactEmail || '',
-            })
-          : type === 'app'
-            ? fields.appUri || ''
-            : blobKey
-              ? `blob-pending:${blobKey}`
-              : null,
+      attachment_path: pendingAttachmentPath(type, fields, blobKey),
       _dirty: true,
     };
     if (store) await store.put('notes', note);
@@ -2223,6 +2261,28 @@
       { parentId, tmpId, fields, blobKey },
       [tmpId, parentId].filter((v) => v != null)
     );
+    scheduleFlush();
+    return note;
+  }
+
+  // Offline (or a note not synced yet): set an existing note's own
+  // attachment optimistically and queue the PUT — see api.setNoteAttachment.
+  async function queueSetAttachment(id, formData) {
+    const { fields, blobKey } = await parkAttachmentForm(formData);
+    const type = fields.type || 'text';
+    const prev = await localNoteFor(id);
+    const note = {
+      ...prev,
+      id,
+      ...(fields.title ? { title: fields.title } : {}),
+      type,
+      attachment_path: pendingAttachmentPath(type, fields, blobKey),
+      updated_at: new Date().toISOString(),
+      _dirty: true,
+    };
+    if (store) await store.put('notes', note);
+    patchListCache(id, { type, ...(fields.title ? { title: fields.title } : {}) });
+    await enqueue('note.attachment', { id, fields, blobKey }, [id]);
     scheduleFlush();
     return note;
   }
@@ -3716,8 +3776,11 @@
       if (!res.ok) throw httpErr(res.status, j.error || `HTTP ${res.status}`);
       return j;
     },
+    // Offline (or the note itself still queued): applied locally and queued
+    // like a new attachment note — except in a space (online-only).
     setNoteAttachment: async (id, formData) => {
       if (!navigator.onLine || isTmp(id)) {
+        if (!currentSpace) return queueSetAttachment(id, formData);
         toast('Changing an attachment needs a connection.');
         throw httpErr(0, 'offline');
       }
@@ -3725,6 +3788,7 @@
       try {
         res = await fetch(`/api/notes/${id}/attachment`, { method: 'PUT', body: formData });
       } catch {
+        if (!currentSpace) return queueSetAttachment(id, formData);
         throw httpErr(0, 'offline');
       }
       if (!res.ok) {
@@ -5046,6 +5110,8 @@
         return 'Unlink two notes';
       case 'attachment.create':
         return `Upload ${(p.fields && p.fields.type) || 'attachment'}`;
+      case 'note.attachment':
+        return `Attach ${(p.fields && p.fields.type) || 'attachment'}`;
       case 'nav':
         return 'Navigation';
       case 'reminder.create':
@@ -7561,108 +7627,7 @@
     tagBtn.title = 'Add a context tag (e.g. @phone)';
     tagBtn.disabled = !contentCached;
 
-    function insertTag(tag) {
-      const pos = content.selectionStart;
-      const before = content.value.slice(0, pos);
-      const needsSpace = pos > 0 && !/\s$/.test(before);
-      const insert = `${needsSpace ? ' ' : ''}@${tag} `;
-      content.value = before + insert + content.value.slice(content.selectionEnd);
-      const newPos = pos + insert.length;
-      content.dispatchEvent(new Event('input'));
-      content.focus();
-      content.setSelectionRange(newPos, newPos);
-    }
-
-    async function openTagModal() {
-      const overlay = document.createElement('div');
-      overlay.className = 'overlay';
-      const box = document.createElement('div');
-      box.className = 'picker tag-modal';
-      overlay.appendChild(box);
-      const close = () => {
-        overlay.remove();
-        document.removeEventListener('keydown', onKey);
-      };
-      const onKey = (e) => {
-        if (e.key === 'Escape') close();
-      };
-      document.addEventListener('keydown', onKey);
-      overlay.addEventListener('click', (e) => {
-        if (e.target === overlay) close();
-      });
-
-      const h = document.createElement('h2');
-      h.textContent = 'Add a tag';
-      box.appendChild(h);
-
-      const input = document.createElement('input');
-      input.type = 'text';
-      input.placeholder = 'New tag — e.g. phone';
-      input.autocomplete = 'off';
-      box.appendChild(input);
-
-      const results = document.createElement('div');
-      results.className = 'picker-results';
-      box.appendChild(results);
-
-      // Same normalization either way in: a picked existing tag is already
-      // clean, but free-typed text (leading @, stray spaces) gets tidied up
-      // so it stays a single `@word` token in the note text.
-      function commit(raw) {
-        const tag = raw.trim().replace(/^@+/, '').trim().replace(/\s+/g, '-');
-        if (!tag) return;
-        insertTag(tag);
-        close();
-      }
-
-      input.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') {
-          e.preventDefault();
-          commit(input.value);
-        }
-      });
-
-      const addBtn = document.createElement('button');
-      addBtn.textContent = 'Add';
-      addBtn.addEventListener('click', () => commit(input.value));
-
-      const cancelBtn = document.createElement('button');
-      cancelBtn.className = 'secondary';
-      cancelBtn.textContent = 'Cancel';
-      cancelBtn.addEventListener('click', close);
-
-      const actionsRow = document.createElement('div');
-      actionsRow.className = 'picker-actions';
-      actionsRow.appendChild(addBtn);
-      actionsRow.appendChild(cancelBtn);
-      box.appendChild(actionsRow);
-
-      document.body.appendChild(overlay);
-      input.focus();
-
-      const tags = await api.getTags();
-      results.innerHTML = '';
-      if (!tags.length) {
-        const p = document.createElement('p');
-        p.className = 'picker-hint';
-        p.textContent = 'No tags yet — type one above.';
-        results.appendChild(p);
-        return;
-      }
-      const label = document.createElement('p');
-      label.className = 'picker-hint';
-      label.textContent = 'Or pick one already in use:';
-      results.appendChild(label);
-      tags.forEach((t) => {
-        const div = document.createElement('div');
-        div.className = 'result';
-        div.textContent = `@${t}`;
-        div.addEventListener('click', () => commit(t));
-        results.appendChild(div);
-      });
-    }
-
-    tagBtn.addEventListener('click', () => openTagModal());
+    tagBtn.addEventListener('click', () => openTagModal((tag) => insertTagAt(content, tag)));
 
     actions.appendChild(addBtn);
     actions.appendChild(tagBtn);
@@ -9736,6 +9701,110 @@
     return items;
   }
 
+  // The 🏷️ tag picker (note editor footer + the create dialog's menu row):
+  // `insertTag(tag)` gets the cleaned tag; insertTagAt drops it into a
+  // textarea at the cursor.
+  function insertTagAt(content, tag) {
+    const pos = content.selectionStart;
+    const before = content.value.slice(0, pos);
+    const needsSpace = pos > 0 && !/\s$/.test(before);
+    const insert = `${needsSpace ? ' ' : ''}@${tag} `;
+    content.value = before + insert + content.value.slice(content.selectionEnd);
+    const newPos = pos + insert.length;
+    content.dispatchEvent(new Event('input'));
+    content.focus();
+    content.setSelectionRange(newPos, newPos);
+  }
+
+  async function openTagModal(insertTag) {
+    const overlay = document.createElement('div');
+    overlay.className = 'overlay';
+    const box = document.createElement('div');
+    box.className = 'picker tag-modal';
+    overlay.appendChild(box);
+    const close = () => {
+      overlay.remove();
+      document.removeEventListener('keydown', onKey);
+    };
+    const onKey = (e) => {
+      if (e.key === 'Escape') close();
+    };
+    document.addEventListener('keydown', onKey);
+    overlay.addEventListener('click', (e) => {
+      if (e.target === overlay) close();
+    });
+
+    const h = document.createElement('h2');
+    h.textContent = 'Add a tag';
+    box.appendChild(h);
+
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.placeholder = 'New tag — e.g. phone';
+    input.autocomplete = 'off';
+    box.appendChild(input);
+
+    const results = document.createElement('div');
+    results.className = 'picker-results';
+    box.appendChild(results);
+
+    // Same normalization either way in: a picked existing tag is already
+    // clean, but free-typed text (leading @, stray spaces) gets tidied up
+    // so it stays a single `@word` token in the note text.
+    function commit(raw) {
+      const tag = raw.trim().replace(/^@+/, '').trim().replace(/\s+/g, '-');
+      if (!tag) return;
+      insertTag(tag);
+      close();
+    }
+
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        commit(input.value);
+      }
+    });
+
+    const addBtn = document.createElement('button');
+    addBtn.textContent = 'Add';
+    addBtn.addEventListener('click', () => commit(input.value));
+
+    const cancelBtn = document.createElement('button');
+    cancelBtn.className = 'secondary';
+    cancelBtn.textContent = 'Cancel';
+    cancelBtn.addEventListener('click', close);
+
+    const actionsRow = document.createElement('div');
+    actionsRow.className = 'picker-actions';
+    actionsRow.appendChild(addBtn);
+    actionsRow.appendChild(cancelBtn);
+    box.appendChild(actionsRow);
+
+    document.body.appendChild(overlay);
+    input.focus();
+
+    const tags = await api.getTags();
+    results.innerHTML = '';
+    if (!tags.length) {
+      const p = document.createElement('p');
+      p.className = 'picker-hint';
+      p.textContent = 'No tags yet — type one above.';
+      results.appendChild(p);
+      return;
+    }
+    const label = document.createElement('p');
+    label.className = 'picker-hint';
+    label.textContent = 'Or pick one already in use:';
+    results.appendChild(label);
+    tags.forEach((t) => {
+      const div = document.createElement('div');
+      div.className = 'result';
+      div.textContent = `@${t}`;
+      div.addEventListener('click', () => commit(t));
+      results.appendChild(div);
+    });
+  }
+
   // The ➕ actions for one note. The single source for both the note editor's
   // ➕ menu and the grid card long-press menu's "Add" section — add a new
   // ➕ action here and both get it. `focus()` resolves to the note once it's
@@ -10009,6 +10078,7 @@
   async function afterAlarmChange() {
     await checkAlarms({ popup: false });
     if (!noteOverlay.classList.contains('hidden')) renderNoteFullscreen();
+    if (!pickerOverlay.classList.contains('hidden')) syncPickerMenu();
   }
 
   // --- Web Push registration (so alarms ring when the app is closed) ---
@@ -10316,6 +10386,12 @@
   let pickerHasAttachment = false; // that note already carries one, going in
   let pickerRecorder = null;
   let pickerRecordedBlob = null;
+  // The note the create dialog works on (see ensurePickerDraft): the note
+  // itself once made, the in-flight create before that, and its status.
+  let pickerDraft = null;
+  let pickerDraftPending = null;
+  let pickerDraftSession = 0; // bumped per open, so a late create from a closed dialog is discarded
+  let pickerStatus = 'active';
   const pickerTextStyleBtn = pickerStyleRow.querySelector('[data-style="text"]');
 
   function applyPickerStyleVisibility() {
@@ -10332,6 +10408,7 @@
     pickerCurrentAttachment.classList.toggle('hidden', !(pickerMode === 'attach' && pickerHasAttachment));
     pickerContactPickBtn.classList.toggle('hidden', !(navigator.contacts && navigator.contacts.select));
     pickerNewTitle.placeholder = PICKER_TITLE_PLACEHOLDER[pickerStyle];
+    syncPickerMenu();
   }
 
   pickerStyleRow.querySelectorAll('.picker-style-btn').forEach((btn) => {
@@ -10470,12 +10547,147 @@
   // hang off of the same way "Create & connect" does — reflect pendingLinkTarget.
   function syncPickerConnectUI() {
     // Across two different spaces there's nothing to connect with (a
-    // reference always has one personal side) — see linkAcrossScopes.
+    // reference always has one personal side) — see movePickerDraft.
     const here = currentSpace ? currentSpace.id : null;
     const canConnect = pendingLinkTarget && (pickerScope === here || here == null || pickerScope == null);
     pickerCreateBtn.textContent =
       pickerMode === 'attach' ? 'Save attachment' : canConnect ? 'Create & connect' : 'Create';
+    syncPickerMenu();
   }
+
+  // The create dialog's text box + menu row (🏷️ 📌 ⏰ status — the note
+  // editor footer's buttons). The note itself is made the moment the dialog
+  // opens (ensurePickerDraft), in the current scope and linked like any new
+  // note, so the buttons act on it directly; Create fills in the rest and
+  // moves it if another scope was picked, Cancel deletes it.
+  function syncPickerMenu() {
+    const create = pickerMode === 'create';
+    pickerMenuRow.classList.toggle('hidden', !create);
+    pickerNewContent.classList.toggle('hidden', !create);
+    const pinned = Boolean(pickerDraft && pickerDraft.pinned);
+    pickerPinBtn.classList.toggle('active', pinned);
+    pickerPinBtn.title = pinned ? 'Unpin note' : 'Pin note';
+    pickerPinBtn.setAttribute('aria-pressed', String(pinned));
+    const hasAlarm = Boolean(pickerDraft) && alarms.some((a) => a.noteId === pickerDraft.id);
+    pickerAlarmBtn.classList.toggle('active', hasAlarm);
+    pickerAlarmBtn.title = hasAlarm ? 'Edit alarm' : 'Set alarm';
+    const [, icon, label] = CARD_STATUSES.find(([st]) => st === pickerStatus);
+    pickerStatusBtn.textContent = icon;
+    pickerStatusBtn.className =
+      'done-btn' + ({ waiting: ' waiting', todo: ' todo', done: ' active' }[pickerStatus] || '');
+    pickerStatusBtn.title = `Status: ${label} — tap to change`;
+  }
+
+  // Title for the draft and, if none is typed, for the note it becomes —
+  // the attachment's own name where there is one.
+  function pickerDraftTitle() {
+    const t = pickerNewTitle.value.trim();
+    if (t) return t;
+    if (pickerStyle === 'contact' && pickerContactName.value.trim()) return pickerContactName.value.trim();
+    if (pickerStyle === 'app' && pickerAppUri.value.trim()) return pickerAppUri.value.trim();
+    const f =
+      pickerStyle === 'image'
+        ? pickerCameraInput.files[0] || pickerPhotoInput.files[0]
+        : pickerStyle === 'file'
+          ? pickerFileInput.files[0]
+          : null;
+    if (f) return f.name.replace(/\.[^.]+$/, '') || f.name;
+    return 'Untitled';
+  }
+
+  // Created linked (same as a normal create), so Create only has to update it.
+  // Resolves to null if the create failed or the dialog closed meanwhile (the
+  // late note is deleted again). Also called by Create, which retries a
+  // failed one.
+  function ensurePickerDraft() {
+    if (pickerDraft) return Promise.resolve(pickerDraft);
+    if (pickerDraftPending) return pickerDraftPending;
+    const session = pickerDraftSession;
+    const data = { title: pickerDraftTitle(), content: pickerNewContent.value };
+    if (pendingLinkTarget) data.linkTo = pendingLinkTarget;
+    pickerDraftPending = api
+      .createNote(data)
+      .then(async (note) => {
+        if (session !== pickerDraftSession) {
+          await discardPickerDraft(note);
+          return null;
+        }
+        pickerDraft = note;
+        return note;
+      })
+      .catch((e) => {
+        toast(e.message || "Couldn't create the note.");
+        return null;
+      })
+      .finally(() => {
+        if (session === pickerDraftSession) {
+          pickerDraftPending = null;
+          syncPickerMenu();
+        }
+      });
+    syncPickerMenu();
+    return pickerDraftPending;
+  }
+
+  // Cancel: the same soft delete as the editor's 🗑️ (unpinned first — a
+  // pinned note can't be deleted). Its reminder needs no removing: nothing
+  // rings or lists for a deleted note.
+  async function discardPickerDraft(note) {
+    try {
+      if (note.pinned) await api.unpinNote(note.id);
+      await api.setStatus(note.id, 'deleted');
+    } catch {
+      /* best effort — it's an unfinished note either way */
+    }
+    allNotesCache = await api.listNotes();
+    renderPinbar();
+    renderAlarmbar();
+    if (currentId) {
+      await loadNeighbors(currentId);
+      await render();
+    }
+  }
+
+  pickerTagBtn.addEventListener('click', () => openTagModal((tag) => insertTagAt(pickerNewContent, tag)));
+
+  pickerPinBtn.addEventListener('click', async () => {
+    const draft = await ensurePickerDraft();
+    if (!draft) return;
+    try {
+      const note = draft.pinned ? await api.unpinNote(draft.id) : await api.pinNote(draft.id);
+      pickerDraft = { ...draft, pinned: note.pinned };
+    } catch (e) {
+      toast(e.message || "Couldn't change the pin.");
+    }
+    syncPickerMenu();
+  });
+
+  pickerAlarmBtn.addEventListener('click', async () => {
+    const draft = await ensurePickerDraft();
+    if (draft) onAlarmButton(pickerAlarmBtn, draft);
+  });
+
+  pickerStatusBtn.addEventListener('click', () => {
+    openActionMenu(
+      pickerStatusBtn,
+      CARD_STATUSES.map(([st, icon, label]) => ({
+        label: `${icon} ${label}`,
+        active: st === pickerStatus,
+        onClick: async () => {
+          if (st === pickerStatus) return;
+          const draft = await ensurePickerDraft();
+          if (!draft) return;
+          try {
+            await api.setStatus(draft.id, st);
+            pickerStatus = st;
+          } catch (e) {
+            toast(e.message || "Couldn't change the status.");
+          }
+          syncPickerMenu();
+        },
+      }))
+    );
+  });
 
   const ATTACHABLE_TYPES = new Set(['image', 'audio', 'file', 'contact', 'app']);
 
@@ -10501,6 +10713,11 @@
     pickerRecordedBlob = null;
     pickerRecordStatus.textContent = '';
     pickerRecordBtn.textContent = '🎤 Start recording';
+    pickerNewContent.value = '';
+    pickerDraft = null;
+    pickerDraftPending = null;
+    pickerDraftSession += 1;
+    pickerStatus = 'active';
 
     pickerHasAttachment = mode === 'attach' && ATTACHABLE_TYPES.has(currentNote && currentNote.type);
     // Start on whatever this note already is, so "change attachment" opens
@@ -10533,6 +10750,7 @@
     syncPickerConnectUI();
     applyPickerStyleVisibility();
     renderPickerScopeRow();
+    if (mode === 'create') ensurePickerDraft();
 
     pickerOverlay.classList.remove('hidden');
     if (mode !== 'attach') {
@@ -10578,26 +10796,31 @@
     pickerScopeRow.classList.remove('hidden');
   }
 
-  // A real link can't span scopes, so creating into a different scope than
-  // the note it was opened from creates it unlinked and then, where one side
-  // is personal, a cross-scope reference instead (server/shares.js's addRef).
-  function pickerCrossScope() {
+  // Another scope picked: the note moves there the usual way (Share this
+  // note / Remove from space), which turns its link to the note it was
+  // opened from into a cross-scope reference where one side is personal.
+  // Between two spaces there's nothing to connect with, so it's unlinked
+  // first. Returns whether it moved.
+  async function movePickerDraft(id) {
     const here = currentSpace ? currentSpace.id : null;
-    return pickerScope !== here;
-  }
-
-  async function linkAcrossScopes(fromId, newNote) {
-    const fromSpace = currentSpace ? currentSpace.id : null;
-    try {
-      if (fromSpace == null && pickerScope != null) await api.addRef(pickerScope, fromId, newNote.id);
-      else if (fromSpace != null && pickerScope == null) await api.addRef(fromSpace, newNote.id, fromId);
-    } catch {
-      /* best effort — the note itself was created */
+    if (pickerScope === here) return false;
+    if (here != null) {
+      if (pickerScope != null && pendingLinkTarget) await api.unlink(pendingLinkTarget, id);
+      await api.removeNoteFromShare(here, id);
     }
+    if (pickerScope != null) await api.addNoteToShare(pickerScope, [id], await plaintextForShare([id]));
+    return true;
   }
 
-  function closePicker() {
+  // `keep`: Create used the draft, so it stays.
+  function closePicker({ keep = false } = {}) {
     pickerOverlay.classList.add('hidden');
+    // A create still in flight sees the new session and discards itself.
+    const draft = pickerDraft;
+    pickerDraft = null;
+    pickerDraftPending = null;
+    pickerDraftSession += 1;
+    if (draft && !keep) discardPickerDraft(draft);
     pendingLinkTarget = null;
     pickerMode = 'create';
     pickerAttachTarget = null;
@@ -10812,6 +11035,44 @@
   const savingToast = () => toast('Saving…', { duration: 120000 });
 
   let pickerCreating = false;
+
+  // Create: the note already exists (made when the dialog opened, already
+  // linked) — it only needs its attachment, title and text, then a move if
+  // another scope was picked.
+  async function createFromPickerDraft(formData) {
+    const linked = Boolean(pendingLinkTarget);
+    pickerCreating = true;
+    pickerCreateBtn.disabled = true;
+    const saved = savingToast();
+    try {
+      const draft = await ensurePickerDraft();
+      if (!draft) return;
+      if (formData) await api.setNoteAttachment(draft.id, formData);
+      await api.updateNote(draft.id, { title: pickerDraftTitle(), content: pickerNewContent.value });
+      const moved = await movePickerDraft(draft.id);
+      saved();
+      closePicker({ keep: true });
+      undoToast('Created', draft.historyId);
+      if (moved) {
+        allNotesCache = await api.listNotes();
+        await goTo(draft.id, 'new');
+      } else if (linked) {
+        await afterAttach();
+      } else {
+        allNotesCache = await api.listNotes();
+        renderPinbar();
+        if (navigator.onLine && !isTmp(draft.id)) await refreshFromTabs(await api.openTab(draft.id));
+        else await goTo(draft.id, 'new');
+      }
+    } catch (e) {
+      if (e.httpStatus) toast(e.message || "Couldn't save the note.");
+    } finally {
+      saved();
+      pickerCreating = false;
+      pickerCreateBtn.disabled = false;
+    }
+  }
+
   pickerCreateBtn.addEventListener('click', async () => {
     if (pickerCreating) return;
 
@@ -10844,60 +11105,7 @@
     }
     const formData = pickerStyle === 'text' ? null : collectAttachmentFormData(pickerStyle, title);
     if (pickerStyle !== 'text' && !formData) return;
-
-    pickerCreating = true;
-    pickerCreateBtn.disabled = true;
-    const saved = savingToast();
-    try {
-      if (pickerCrossScope()) {
-        const fromId = pendingLinkTarget;
-        const scope = { shareId: pickerScope };
-        let note;
-        if (pickerStyle === 'text') {
-          note = await api.createNote({ title }, scope);
-        } else {
-          if (title) formData.set('title', title);
-          note = await api.createAttachment(null, formData, scope);
-        }
-        saved();
-        closePicker();
-        if (fromId != null && note && note.id != null) await linkAcrossScopes(fromId, note);
-        undoToast('Created', note && note.historyId);
-        await goTo(note.id, 'new');
-        return;
-      }
-      if (pickerStyle === 'text') {
-        const note = await api.createNote(
-          pendingLinkTarget ? { title, linkTo: pendingLinkTarget } : { title }
-        );
-        const hadTarget = !!pendingLinkTarget;
-        saved();
-        closePicker();
-        undoToast('Created', note && note.historyId);
-        if (hadTarget) {
-          await afterAttach();
-        } else {
-          allNotesCache = await api.listNotes();
-          renderPinbar();
-          if (navigator.onLine && !isTmp(note.id)) {
-            await refreshFromTabs(await api.openTab(note.id));
-          } else {
-            await goTo(note.id, 'new');
-          }
-        }
-      } else {
-        if (title) formData.set('title', title);
-        const added = await api.createAttachment(pendingLinkTarget, formData);
-        saved();
-        closePicker();
-        undoToast('Added', added && added.historyId);
-        await afterAttach();
-      }
-    } finally {
-      saved();
-      pickerCreating = false;
-      pickerCreateBtn.disabled = false;
-    }
+    await createFromPickerDraft(formData);
   });
 
   // Shared by the cold-boot check in init() and the listener below — a plain

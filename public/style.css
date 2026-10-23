@@ -523,12 +523,14 @@ button:hover { filter: brightness(1.05); }
   50% { opacity: 0.72; }
 }
 
-.cell.center .alarm-btn:hover {
+.cell.center .alarm-btn:hover,
+.picker-menu-row .alarm-btn:hover {
   border-color: var(--alarm);
   color: var(--alarm);
 }
 
-.cell.center .alarm-btn.active {
+.cell.center .alarm-btn.active,
+.picker-menu-row .alarm-btn.active {
   background: var(--alarm);
   border-color: var(--alarm);
   color: var(--alarm-contrast);
@@ -1435,7 +1437,8 @@ button:hover { filter: brightness(1.05); }
 .cell.center .delete-btn,
 .cell.center .add-link-btn,
 .cell.center .alarm-btn,
-.cell.center .tag-btn {
+.cell.center .tag-btn,
+.picker-menu-row button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1450,41 +1453,48 @@ button:hover { filter: brightness(1.05); }
 }
 
 .cell.center .add-link-btn:hover,
-.cell.center .tag-btn:hover {
+.cell.center .tag-btn:hover,
+.picker-menu-row .tag-btn:hover {
   border-color: var(--accent);
   color: var(--accent);
 }
 
 
-.cell.center .pin-btn:hover {
+.cell.center .pin-btn:hover,
+.picker-menu-row .pin-btn:hover {
   border-color: var(--pin);
   color: var(--pin);
 }
 
-.cell.center .pin-btn.active {
+.cell.center .pin-btn.active,
+.picker-menu-row .pin-btn.active {
   background: var(--pin);
   border-color: var(--pin);
   color: var(--pin-contrast);
 }
 
-.cell.center .done-btn:hover {
+.cell.center .done-btn:hover,
+.picker-menu-row .done-btn:hover {
   border-color: var(--accent);
   color: var(--accent);
 }
 
-.cell.center .done-btn.waiting {
+.cell.center .done-btn.waiting,
+.picker-menu-row .done-btn.waiting {
   background: var(--waiting);
   border-color: var(--waiting);
   color: var(--waiting-contrast);
 }
 
-.cell.center .done-btn.todo {
+.cell.center .done-btn.todo,
+.picker-menu-row .done-btn.todo {
   background: var(--todo);
   border-color: var(--todo);
   color: var(--todo-contrast);
 }
 
-.cell.center .done-btn.active {
+.cell.center .done-btn.active,
+.picker-menu-row .done-btn.active {
   background: var(--accent);
   border-color: var(--accent);
   color: var(--accent-contrast);
@@ -2097,6 +2107,25 @@ button:hover { filter: brightness(1.05); }
 }
 
 .picker-results .result:hover { background: var(--bg); }
+
+.picker textarea {
+  width: 100%;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font: inherit;
+  font-size: 0.9rem;
+  margin-bottom: 0.5rem;
+  background: var(--bg);
+  color: var(--text);
+  resize: vertical;
+}
+
+.picker-menu-row {
+  display: flex;
+  gap: 0.5rem;
+  margin-bottom: 0.75rem;
+}
 
 .picker-style-row {
   display: flex;

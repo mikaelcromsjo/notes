@@ -89,6 +89,7 @@
       </div>
 
       <input type="text" id="picker-new-title" placeholder="New note title…" />
+      <textarea id="picker-new-content" rows="3" placeholder="Text (optional)…"></textarea>
 
       <div id="picker-photo-row" class="hidden picker-field-row">
         <button type="button" id="picker-camera-btn">📷 Take photo</button>
@@ -117,6 +118,16 @@
       </div>
 
       <input type="text" id="picker-app-uri" class="hidden" placeholder="Link (https://… or intent://…)" />
+
+      <!-- Same buttons as the note editor's footer. Pin/reminder/status need
+           a note to act on, so the first tap creates it (a draft) — Cancel
+           deletes it again. The tag button only edits the text above. -->
+      <div class="picker-menu-row" id="picker-menu-row">
+        <button type="button" class="tag-btn" id="picker-tag-btn" title="Add a context tag (e.g. @phone)">🏷️</button>
+        <button type="button" class="pin-btn" id="picker-pin-btn" title="Pin note">📌</button>
+        <button type="button" class="alarm-btn" id="picker-alarm-btn" title="Set alarm">⏰</button>
+        <button type="button" class="done-btn" id="picker-status-btn" title="Status: Normal — tap to change">○</button>
+      </div>
 
       <div class="picker-style-row hidden" id="picker-scope-row"></div>
 
