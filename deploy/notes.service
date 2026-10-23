@@ -1,0 +1,22 @@
+# /etc/systemd/system/notes.service (root installs it). Runs the container in the
+# foreground, so systemd owns start/stop/restart and the polkit rule for devuser still applies.
+[Unit]
+Description=notes (notes.ia-ai.se, port 8050) incl. mail-in IMAP poll, in Docker
+After=network-online.target docker.service
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+User=devuser
+Group=devuser
+WorkingDirectory=/srv/apps/notes
+ExecStartPre=-/usr/bin/docker rm -f notes
+ExecStart=/usr/bin/docker compose up --no-log-prefix --no-build --abort-on-container-exit
+ExecStop=/usr/bin/docker compose stop -t 10
+Restart=always
+RestartSec=5
+StandardOutput=append:/srv/apps/notes/data/server.log
+StandardError=append:/srv/apps/notes/data/server.log
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,26 @@
+# notes on this server. Started and stopped by systemd (deploy/notes.service runs
+# `docker compose up`), so `systemctl restart notes` keeps working for devuser and the hook.
+# Code is mounted, not baked: edit server/ → restart (seconds). Dependencies change
+# (package.json) → `docker compose build`, then restart.
+name: notes
+
+services:
+  notes:
+    build: .
+    image: notes:local
+    container_name: notes
+    # Host network: listens on 127.0.0.1:$PORT like before; /_svc/ stays local-only.
+    network_mode: host
+    restart: "no"   # systemd restarts it
+    volumes:
+      - ./server:/app/server
+      - ./public:/app/public
+      - ./data:/app/data
+      - ./.env:/app/.env:ro
+      # Claude CLI on the owner's subscription (server/claude.js), as in appsystem: the host's
+      # binary and devuser's login. A client install sets an API key instead (see claude.js).
+      - /usr/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe:/usr/local/bin/claude:ro
+      - /home/devuser/.claude:/home/devuser/.claude
+      - /home/devuser/.claude.json:/home/devuser/.claude.json
+    environment:
+      - HOME=/home/devuser
