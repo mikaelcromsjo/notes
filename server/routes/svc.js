@@ -191,6 +191,42 @@ router.get(
   })
 );
 
+// { name, phone?, email? } -> a standalone private contact note (what sharing a vCard to the app makes), unless
+// this user already has a contact with that phone or email: 409 with that note's id. Scope write.
+router.post(
+  '/contacts',
+  requireScope('write'),
+  wrap((req) => {
+    const w = who(req);
+    if (!w.personal) throw new HttpError(404, 'personal notes are not allowed for this token');
+    const { name, phone = '', email = '' } = req.body || {};
+    if (typeof name !== 'string' || !name.trim()) throw new HttpError(400, 'name is required');
+    if (typeof phone !== 'string' || typeof email !== 'string') throw new HttpError(400, 'strings only');
+    const pk = phoneKey(phone);
+    const ek = email.trim().toLowerCase();
+    const rows = db
+      .prepare("SELECT id, attachment_path FROM notes WHERE type = 'contact' AND status != 'deleted' AND share_id IS NULL AND user_id = ?")
+      .all(w.userId);
+    for (const n of rows) {
+      let c;
+      try {
+        c = JSON.parse(n.attachment_path);
+      } catch {
+        continue;
+      }
+      if ((pk.length >= 6 && phoneKey(c.phone) === pk) || (ek && String(c.email || '').trim().toLowerCase() === ek))
+        throw new HttpError(409, `already a contact (note ${n.id})`);
+    }
+    const note = notesCore.createAttachmentNote(db, w.userId, null, {
+      type: 'contact',
+      contactName: name,
+      contactPhone: phone,
+      contactEmail: email,
+    });
+    return shape(note, false);
+  }, 201)
+);
+
 router.get(
   '/notes/:id',
   requireScope('read'),
