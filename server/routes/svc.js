@@ -141,6 +141,56 @@ router.get(
   })
 );
 
+// Contact attachments (type 'contact', payload JSON {name,phone,email} in attachment_path) the
+// token may see, each with the note it hangs under. ?phone= / ?email= match on digits (last 9, so
+// +46 70 and 070 agree) / lower-cased address; ?q= on the name; ?space= as for /notes. Encrypted
+// payloads can't be read here and are left out. Used by appsystem's customer <-> contact link.
+const phoneKey = (s) => String(s || '').replace(/\D/g, '').slice(-9);
+
+router.get(
+  '/contacts',
+  requireScope('read'),
+  wrap((req) => {
+    const w = who(req);
+    const scope = spaceScope(w, req.query.space);
+    if (!scope) return [];
+    const phone = phoneKey(req.query.phone);
+    const email = String(req.query.email || '').trim().toLowerCase();
+    const q = String(req.query.q || '').trim().toLowerCase();
+    const limit = Math.min(Math.max(Number(req.query.limit) || 200, 1), 1000);
+    const rows = db
+      .prepare(`SELECT * FROM notes WHERE type = 'contact' AND status != 'deleted' AND ${scope.sql} ORDER BY updated_at DESC`)
+      .all(...scope.args);
+    const out = [];
+    for (const n of rows) {
+      let c;
+      try {
+        c = JSON.parse(n.attachment_path);
+      } catch {
+        continue;
+      }
+      if (!c || typeof c !== 'object') continue;
+      if (phone.length >= 6 || email || q) {
+        const hit =
+          (phone.length >= 6 && phoneKey(c.phone) === phone) ||
+          (email && String(c.email || '').trim().toLowerCase() === email) ||
+          (q && String(c.name || '').toLowerCase().includes(q));
+        if (!hit) continue;
+      }
+      const parent = n.created_from_note_id ? db.prepare('SELECT * FROM notes WHERE id = ?').get(n.created_from_note_id) : null;
+      out.push({
+        ...shape(n, false),
+        attachment: undefined,
+        contact: { name: c.name || '', phone: c.phone || '', email: c.email || '' },
+        space_title: n.share_id ? (db.prepare('SELECT title FROM shares WHERE id = ?').get(n.share_id) || {}).title || null : null,
+        parent_note: parent && parent.status !== 'deleted' ? { id: parent.id, title: parent.title } : null,
+      });
+      if (out.length >= limit) break;
+    }
+    return out;
+  })
+);
+
 router.get(
   '/notes/:id',
   requireScope('read'),

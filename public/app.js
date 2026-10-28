@@ -6370,10 +6370,13 @@
     // lands here.
     const spaceParam = params.get('space');
     const wantsSpace = spaceParam != null && spaceParam !== 'invalid';
+    // /?note=<id> — a link from appsystem's customer card (a contact's note)
+    const noteParam = Number(params.get('note'));
+    const wantsNote = Number.isInteger(noteParam) && noteParam > 0;
     if (spaceParam === 'invalid') toast('That invite link is invalid or has expired.');
 
     if (
-      !handledD && !wantsCompose && !isFresh && !wantsBegin && !wantsPreview && !shared && !spaceParam &&
+      !handledD && !wantsCompose && !isFresh && !wantsBegin && !wantsPreview && !shared && !spaceParam && !wantsNote &&
       !sharedQueued && !sharedNoFile
     )
       return;
@@ -6385,6 +6388,7 @@
     if (wantsBegin) url.searchParams.delete('ob');
     if (wantsPreview) url.searchParams.delete('preview');
     if (spaceParam != null) url.searchParams.delete('space');
+    if (wantsNote) url.searchParams.delete('note');
     if (sharedQueued || sharedNoFile) {
       url.searchParams.delete('shared');
       url.searchParams.delete('name');
@@ -6402,6 +6406,7 @@
     if (sharedNoFile) offerSharedFilePick(params.get('name'));
 
     if (wantsSpace) switchSpace(Number(spaceParam));
+    else if (wantsNote) jumpTo(noteParam, 'from-link');
     else if (shared) createSharedNote(shared);
     else if (wantsCompose) openPicker({ standalone: true });
     else if (isFresh || wantsPreview) openNoteFullscreen('preview');
