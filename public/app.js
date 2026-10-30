@@ -2709,6 +2709,16 @@
   // Render markdown into `el`; wire [[wikilinks]] and (optionally) task checkboxes.
   // opts.onToggleTask(idx) — called when a checkbox is toggled (else read-only).
   // opts.onCreateWiki(name) — called when a missing [[link]] is clicked.
+  // Text copied from Google Docs / chat exports often arrives with Markdown
+  // escaped (`\# Title`, `\*`, `1\.`), which then renders as literal characters.
+  // Drop the backslash before those characters; `\\` and fenced/inline code stay.
+  function unescapeMarkdown(text) {
+    return String(text)
+      .split(/(```[\s\S]*?```|`[^`\n]*`)/)
+      .map((part, i) => (i % 2 ? part : part.replace(/\\([\\#*\-.\[\]_>!()+~|])/g, (m, c) => (c === '\\' ? m : c))))
+      .join('');
+  }
+
   function renderMarkdownInto(el, text, opts = {}) {
     const html = mdToHtmlFor(text, opts.selfId);
     if (html == null) {
@@ -7481,6 +7491,17 @@
       }
 
       content.addEventListener('paste', (e) => {
+        const pasted = e.clipboardData?.getData('text/plain') || '';
+        const clean = unescapeMarkdown(pasted);
+        if (clean !== pasted && ![...(e.clipboardData?.items || [])].some((it) => it.kind === 'file')) {
+          e.preventDefault();
+          // execCommand keeps the browser's native undo; fall back for browsers without it.
+          if (!document.execCommand('insertText', false, clean)) {
+            content.setRangeText(clean, content.selectionStart, content.selectionEnd, 'end');
+            content.dispatchEvent(new Event('input'));
+          }
+          return;
+        }
         const item = [...(e.clipboardData?.items || [])].find(
           (it) => it.kind === 'file' && it.type.startsWith('image/')
         );

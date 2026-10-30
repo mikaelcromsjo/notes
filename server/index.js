@@ -46,7 +46,8 @@ const HOST = process.env.HOST || '127.0.0.1';
 const uploadsDir = path.join(__dirname, '..', 'data', 'uploads');
 fs.mkdirSync(uploadsDir, { recursive: true });
 
-app.use(express.json());
+// Default is 100 KB, which a long pasted note exceeds (and encrypted content is ~1.4x bigger).
+app.use(express.json({ limit: '20mb' }));
 
 // Marketing landing page for signed-out visitors; signed-in users (and
 // anyone who has ever had a session, valid or expired) go straight to the
