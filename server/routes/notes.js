@@ -1,11 +1,20 @@
 const express = require('express');
 const db = require('../db');
-const { diskUpload } = require('../upload-config');
+const { diskUpload, repackUnsafeUpload } = require('../upload-config');
 const notesCore = require('../notes');
 const { HttpError } = require('../http-error');
 
 const router = express.Router();
 const upload = diskUpload();
+
+// After multer: a file we can't serve from /uploads under its own name becomes
+// a .zip of itself (see repackUnsafeUpload), so any file type can be attached.
+// Skipped for an inline paste, which only ever accepts a real image.
+function repack(req, res, next) {
+  const inline = (req.body || {}).inline;
+  if (inline !== '1' && inline !== 'true') repackUnsafeUpload(req.file);
+  next();
+}
 
 // Thin Express adapter over the pure functions in server/notes.js — see
 // docs/plan/08-offline-privacy.md §3.1. `fn` gets (req, res) and returns the
@@ -108,6 +117,7 @@ router.get('/:id/subtree-ids', wrap((req) => notesCore.subtreeIdsFor(db, req.use
 router.post(
   '/:id/attachments',
   upload.single('file'),
+  repack,
   wrap((req) => {
     const parentId = Number(req.params.id);
     // Inline image: no attachment note, no link — see server/notes.js.
@@ -122,6 +132,7 @@ router.post(
 router.post(
   '/attachments',
   upload.single('file'),
+  repack,
   wrap((req) => notesCore.createAttachmentNote(db, req.userId, null, req.body, req.file), 201)
 );
 
@@ -130,6 +141,7 @@ router.post(
 router.put(
   '/:id/attachment',
   upload.single('file'),
+  repack,
   wrap((req) => notesCore.replaceAttachment(db, req.userId, req.params.id, req.body, req.file))
 );
 

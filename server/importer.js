@@ -14,10 +14,10 @@ const db = require('./db');
 const uploadsDir = path.join(__dirname, '..', 'data', 'uploads');
 fs.mkdirSync(uploadsDir, { recursive: true });
 
-// Extension allowlist for embedded images (mirrors the MIME allowlist in
-// routes/notes.js — SVG deliberately excluded). Anything else is left as text
-// and counted as skipped.
-const IMAGE_EXT = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp', '.heic', '.heif']);
+// Extension allowlist for embedded images (mirrors IMAGE_EXT in
+// server/upload-config.js). Anything else is left as text and counted as
+// skipped.
+const IMAGE_EXT = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp', '.heic', '.heif', '.svg']);
 const STORE_EXT = { '.jpeg': '.jpg' };
 
 const MAX_RECORDS = 5000;

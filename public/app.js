@@ -6615,6 +6615,16 @@
       .catch(() => null);
   }
 
+  // A blob: URL is same-origin with this page, so an SVG opened *top-level*
+  // from one would run its own script as the app — the scriptless sandbox CSP
+  // the server puts on /uploads can't reach a blob. So offline (the only time
+  // resolveMediaUrl hands back a blob) an SVG is shown in the <img>, where no
+  // browser runs script, but never linked anywhere a new tab could land.
+  function topLevelMediaUrl(path, url) {
+    if (url && url.startsWith('blob:') && /\.svg$/i.test(path || '')) return null;
+    return url;
+  }
+
   function setMediaSrc(el, path, onMissing) {
     resolveMediaUrl(path).then((url) => {
       if (url) el.src = url;
@@ -6691,7 +6701,8 @@
       resolveMediaUrl(note.attachment_path).then((url) => {
         if (url) {
           img.src = url;
-          viewLink.href = url;
+          const navUrl = topLevelMediaUrl(note.attachment_path, url);
+          if (navUrl) viewLink.href = navUrl;
           resolvedUrl = url;
         } else {
           viewLink.replaceWith(mediaUnavailableNotice('🖼 Not available offline'));
@@ -6720,8 +6731,9 @@
           const row = document.createElement('div');
           row.className = 'center-attachment-actions';
           row.append(download);
-          // Not a GIF: the canvas would keep only its first frame.
-          if (!/\.gif$/i.test(note.attachment_path)) {
+          // Not a GIF (the canvas would keep only its first frame) and not an
+          // SVG (cropping would replace the vector with a small raster).
+          if (!/\.(gif|svg)$/i.test(note.attachment_path)) {
             row.append(action('✂️ Crop / rotate', () => cropAttachmentImage(note)));
           }
           row.append(action('🔎 Read text', (a) => ocrAttachmentImage(note, a)));

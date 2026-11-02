@@ -3,7 +3,7 @@ const path = require('path');
 const express = require('express');
 const db = require('../db');
 const notes = require('../notes');
-const { diskUpload, writeUpload, zipAttachments } = require('../upload-config');
+const { diskUpload, writeUpload, zipAttachments, repackUnsafeUpload } = require('../upload-config');
 const { classify, uploadedFileType } = require('../attachment-kind');
 const { describeFile, looksLikeFilename } = require('../file-title');
 
@@ -12,8 +12,8 @@ const router = express.Router();
 const upload = diskUpload();
 const MAX_FILES = 20;
 
-// Run multer but never let a rejected/oversized file abort the share — the text
-// part is still worth keeping. A disallowed MIME is just left out of req.files.
+// Run multer but never let an oversized file abort the share — the text part is
+// still worth keeping.
 function acceptShare(req, res, next) {
   upload.array('media', MAX_FILES)(req, res, (err) => {
     req.shareUploadError = err || null;
@@ -70,8 +70,10 @@ function createFromFiles(userId, files, { title, content }) {
         });
       }
     }
-    // type 'file' is upgraded to image/audio by createAttachmentNote itself.
-    return notes.createAttachmentNote(db, userId, null, { type: 'file', title, content }, f);
+    // type 'file' is upgraded to image/audio by createAttachmentNote itself; a
+    // type we can't serve as itself is repacked as a .zip of it (2+ files take
+    // the zip branch below anyway).
+    return notes.createAttachmentNote(db, userId, null, { type: 'file', title, content }, repackUnsafeUpload(f));
   }
   const zipTitle = title || `${describeFile(uploadedFileType(files[0]), files[0])} + ${files.length - 1} more`;
   const buf = zipAttachments(

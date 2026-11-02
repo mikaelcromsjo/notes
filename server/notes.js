@@ -729,6 +729,9 @@ function createAttachmentNote(db, userId, parentId, body, file) {
     if (file) fs.unlink(file.path, () => {});
     throw new HttpError(400, `type must be one of: ${[...ATTACHMENT_TYPES].join(', ')}`);
   }
+  // A file repacked as a .zip (upload-config.js repackUnsafeUpload) is a plain
+  // file attachment whatever style was asked for — it is no longer the image.
+  if (file && file.repacked) type = 'file';
   // A "file" that is really a photo/recording becomes that type (same rule
   // as a lone mail-in attachment — server/attachment-kind.js).
   if (type === 'file') type = uploadedFileType(file);
@@ -848,6 +851,9 @@ function replaceAttachment(db, userId, id, body, file) {
     if (file) fs.unlink(file.path, () => {});
     throw new HttpError(400, `type must be one of: ${[...ATTACHMENT_TYPES].join(', ')}`);
   }
+  // A file repacked as a .zip (upload-config.js repackUnsafeUpload) is a plain
+  // file attachment whatever style was asked for — it is no longer the image.
+  if (file && file.repacked) type = 'file';
   // A "file" that is really a photo/recording becomes that type (same rule
   // as a lone mail-in attachment — server/attachment-kind.js).
   if (type === 'file') type = uploadedFileType(file);
