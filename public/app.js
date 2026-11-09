@@ -3376,11 +3376,90 @@
       });
   }
 
+  // --- Vetting a position fix before believing it.
+  //
+  // getCurrentPosition can answer out of a cache well below the browser, and
+  // `maximumAge` doesn't reach that far — it only bounds the browser's own
+  // copy. On Android the coarse wifi/cell provider returns Google's *stored*
+  // position for the access points in range; on a laptop, which has no GPS at
+  // all, Windows serves its own last-known fix whenever there's no fresh wifi
+  // scan to work from (tethered, on ethernet, scanning idle). Either can be
+  // days old and hundreds of km out. Two notes here were stamped with the
+  // same phantom coordinate — identical to six decimals, accuracy 241 m —
+  // three weeks apart, while the phone was demonstrably 330 km away on a 20 m
+  // GPS fix, so what the device hands back now gets checked first:
+  //
+  //   * Worse than FIX_MAX_ACCURACY_M is a coarse guess at a region, not a
+  //     position. Counts as "no fix".
+  //   * A fix implying travel faster than FIX_MAX_SPEED_KMH since the last
+  //     accepted one is impossible, and we can't tell which of the two is the
+  //     lie — so nothing at all is saved, and the bad fix is not remembered.
+  //     The test scales with elapsed time, so it heals itself: a genuine long
+  //     hop stops looking impossible once enough time has passed.
+  //
+  // "No fix" (denied, timed out, or too coarse) falls back to the last
+  // accepted fix while it's still fresh enough to describe where we are —
+  // in practice the position the previous note got — and to nothing once it
+  // isn't. A note with no coordinates beats a note with the wrong ones.
+  const FIX_MAX_ACCURACY_M = 200;
+  const FIX_MAX_SPEED_KMH = 250;
+  const FIX_FALLBACK_MAX_AGE_MS = 30 * 60 * 1000;
+  // Device-scoped, not account-scoped: where this machine last was doesn't
+  // change with who is signed in, and it never leaves the device.
+  const LAST_FIX_KEY = 'nico-last-fix';
+
+  function readLastFix() {
+    try {
+      const f = JSON.parse(localStorage.getItem(LAST_FIX_KEY) || 'null');
+      if (!f || !Number.isFinite(f.lat) || !Number.isFinite(f.lon) || !Number.isFinite(f.at)) {
+        return null;
+      }
+      return f;
+    } catch {
+      return null;
+    }
+  }
+
+  function rememberFix(loc) {
+    try {
+      localStorage.setItem(
+        LAST_FIX_KEY,
+        JSON.stringify({ lat: loc.lat, lon: loc.lon, accuracy: loc.accuracy ?? null, at: Date.now() })
+      );
+    } catch {
+      /* private mode / blocked storage: vetting still works, just not across reloads */
+    }
+  }
+
+  // The last accepted fix, but only while it can still plausibly stand in for
+  // where the device is right now.
+  function lastFixAsFallback() {
+    const f = readLastFix();
+    if (!f || Date.now() - f.at > FIX_FALLBACK_MAX_AGE_MS) return null;
+    return { lat: f.lat, lon: f.lon, accuracy: f.accuracy ?? null, fromLastFix: true };
+  }
+
+  // Could the device really have got from the last accepted fix to this one?
+  // Short hops are waved through — two fixes seconds apart a few hundred
+  // metres apart are GPS jitter, not a sprint — and the elapsed time is
+  // floored at a minute so a rapid pair can't divide its way to plausible.
+  // With nothing to compare against, a fix is innocent.
+  function fixIsPlausible(loc) {
+    const prev = readLastFix();
+    if (!prev) return true;
+    const km = haversineM(prev, loc) / 1000;
+    if (km < 1) return true;
+    const hours = Math.max(Date.now() - prev.at, 60 * 1000) / (60 * 60 * 1000);
+    return km / hours <= FIX_MAX_SPEED_KMH;
+  }
+
   // Best-effort current position: resolves to {lat, lon} if permission is
   // already granted (or granted promptly), null otherwise — never blocks
-  // note creation waiting on a slow/denied prompt.
+  // note creation waiting on a slow/denied prompt. Only a fix that passes
+  // both checks above is remembered or logged to the trail; the phantom
+  // points that started all this were logged by the old unconditional path.
   function getLocation() {
-    if (!navigator.geolocation) return Promise.resolve(null);
+    if (!navigator.geolocation) return Promise.resolve(lastFixAsFallback());
     return new Promise((resolve) => {
       navigator.geolocation.getCurrentPosition(
         (pos) => {
@@ -3389,10 +3468,23 @@
             lon: pos.coords.longitude,
             accuracy: pos.coords.accuracy,
           };
+          if (!Number.isFinite(loc.lat) || !Number.isFinite(loc.lon)) {
+            resolve(lastFixAsFallback()); // no coordinates at all = no fix
+            return;
+          }
+          if (!fixIsPlausible(loc)) {
+            resolve(null); // nothing here is trustworthy, not even the fallback
+            return;
+          }
+          if (!Number.isFinite(loc.accuracy) || loc.accuracy > FIX_MAX_ACCURACY_M) {
+            resolve(lastFixAsFallback()); // a coarse blob is "no fix", not a place
+            return;
+          }
+          rememberFix(loc);
           maybeLogTrailPoint(loc);
           resolve(loc);
         },
-        () => resolve(null),
+        () => resolve(lastFixAsFallback()),
         { timeout: 5000, maximumAge: 60000 }
       );
     });
