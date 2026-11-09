@@ -26,6 +26,17 @@ function ownNote(id, uid) {
   return resolveNoteAccess(db, uid, id).note;
 }
 
+// Same check, but a soft-deleted note still resolves. Deleting a note is a
+// status change to 'deleted' ('status' entry) and undoing a 'create' buries
+// the note the same way, so those branches have to reach a row that every
+// other route treats as gone — with plain ownNote() they'd all fail with
+// "that note no longer exists" and a delete could never be undone. Only the
+// 'status' and 'create' branches (and their staleness checks) use this; every
+// other action needs a live note.
+function ownNoteEvenIfDeleted(id, uid) {
+  return resolveNoteAccess(db, uid, id, { includeDeleted: true }).note;
+}
+
 // links.user_id is creator provenance, not scope (see server/links.js) — a
 // link between two notes this user can act on may have been created by a
 // different collaborator in a shared space, so these no longer filter by
@@ -310,7 +321,7 @@ function applyUndo(action, p, uid) {
   }
 
   if (action === 'create') {
-    const n = ownNote(p.noteId, uid);
+    const n = ownNoteEvenIfDeleted(p.noteId, uid);
     if (!n || n.status === 'deleted') return {}; // already gone — nothing to do
     db.prepare("UPDATE notes SET status = 'deleted', pinned = 0, updated_at = ? WHERE id = ?").run(
       nowIso(),
@@ -326,9 +337,13 @@ function applyUndo(action, p, uid) {
   if (action === 'unref') return putRef(p, uid);
 
   if (action === 'status') {
-    const n = ownNote(p.noteId, uid);
+    const n = ownNoteEvenIfDeleted(p.noteId, uid);
     if (!n) throw new Error('that note no longer exists');
-    db.prepare('UPDATE notes SET status = ?, updated_at = ? WHERE id = ?').run(p.from, nowIso(), n.id);
+    db.prepare('UPDATE notes SET status = ?, updated_at = ? WHERE id = ?').run(
+      p.from,
+      nowIso(),
+      n.id
+    );
     applyStatusCascade(p, 'undo', uid);
     return { noteId: n.id };
   }
@@ -410,7 +425,7 @@ function applyRedo(action, p, uid) {
   }
 
   if (action === 'create') {
-    const n = ownNote(p.noteId, uid);
+    const n = ownNoteEvenIfDeleted(p.noteId, uid);
     if (!n) throw new Error('that note no longer exists');
     db.prepare("UPDATE notes SET status = 'active', updated_at = ? WHERE id = ?").run(nowIso(), n.id);
     return { noteId: n.id };
@@ -423,7 +438,7 @@ function applyRedo(action, p, uid) {
   if (action === 'unref') return dropRef(p, uid);
 
   if (action === 'status') {
-    const n = ownNote(p.noteId, uid);
+    const n = ownNoteEvenIfDeleted(p.noteId, uid);
     if (!n) throw new Error('that note no longer exists');
     db.prepare('UPDATE notes SET status = ?, updated_at = ? WHERE id = ?').run(p.to, nowIso(), n.id);
     applyStatusCascade(p, 'redo', uid);
@@ -518,11 +533,11 @@ function isStale(action, p, uid) {
       return !linkExists(ta, tb, uid);
     }
     if (action === 'create') {
-      const n = ownNote(p.noteId, uid);
+      const n = ownNoteEvenIfDeleted(p.noteId, uid);
       return !n || n.status === 'deleted';
     }
     if (action === 'status') {
-      const n = ownNote(p.noteId, uid);
+      const n = ownNoteEvenIfDeleted(p.noteId, uid);
       return !n || n.status === p.from;
     }
     if (action === 'share') return !sharedNotes(p, uid, true).length;
@@ -592,11 +607,11 @@ function isRedoStale(action, p, uid) {
       return Boolean(linkExists(ta, tb, uid));
     }
     if (action === 'create') {
-      const n = ownNote(p.noteId, uid);
+      const n = ownNoteEvenIfDeleted(p.noteId, uid);
       return !n || n.status !== 'deleted';
     }
     if (action === 'status') {
-      const n = ownNote(p.noteId, uid);
+      const n = ownNoteEvenIfDeleted(p.noteId, uid);
       return !n || n.status === p.to;
     }
     if (action === 'share') return !sharedNotes(p, uid, false).length;

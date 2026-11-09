@@ -10,9 +10,17 @@
 // same two write-capable roles — there is no 'viewer' value here because a
 // viewer never has a userId at all (see server/shares.js's
 // resolveViewerToken; that path never calls this).
-function resolveNoteAccess(db, userId, noteId) {
+//
+// A soft-deleted note (status 'deleted') is invisible here by default: for
+// every ordinary route "deleted" means gone. `opts.includeDeleted` is the one
+// opt-out, for undo/redo of the very entry that deleted the note — without it
+// a delete could never be undone, since the undo has to reach the row it
+// buried (see server/routes/history.js's ownNoteEvenIfDeleted).
+function resolveNoteAccess(db, userId, noteId, opts = {}) {
   const note = db.prepare('SELECT * FROM notes WHERE id = ?').get(noteId);
-  if (!note || note.status === 'deleted') return { role: null, note: null };
+  if (!note || (note.status === 'deleted' && !opts.includeDeleted)) {
+    return { role: null, note: null };
+  }
   if (note.share_id == null) {
     return note.user_id === userId ? { role: 'owner', note } : { role: null, note: null };
   }
