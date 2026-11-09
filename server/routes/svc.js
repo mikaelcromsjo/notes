@@ -19,12 +19,25 @@ const notesCore = require('../notes');
 const { resolveNoteAccess } = require('../note-access');
 const { HttpError } = require('../http-error');
 const { writeUpload, IMAGE_EXT, AUDIO_EXT, FILE_EXT, uploadsDir } = require('../upload-config');
-const { svcAuth, requireScope } = require('../svc-auth');
+const { svcAuth, requireScope, isDirectLocal, sha256 } = require('../svc-auth');
 const { ingestFromRequest } = require('./mail-in');
 
 const dataDir = path.dirname(db.name);
 const router = express.Router();
-router.use(svcAuth({ store: path.join(dataDir, 'svc-tokens.json'), log: path.join(dataDir, 'svc.log') }));
+const guard = svcAuth({ store: path.join(dataDir, 'svc-tokens.json'), log: path.join(dataDir, 'svc.log') });
+const findConnection = db.prepare('SELECT * FROM app_connections WHERE hash = ? AND revoked_at IS NULL');
+
+// A token a user made by approving an app in the browser (routes/connect.js, table app_connections): same local-only
+// rule as the guard, the user's personal notes and the scopes stored with it. Anything else goes to the guard.
+router.use((req, res, next) => {
+  const m = /^Bearer\s+(\S+)$/.exec(req.headers.authorization || '');
+  const row = m && isDirectLocal(req) ? findConnection.get(sha256(m[1])) : null;
+  if (!row) return guard(req, res, next);
+  const scopes = new Set(row.scopes.split(','));
+  req.svc = { id: `connection:${row.id}`, principal: `connection:${row.app}`, scopes, can: (s) => scopes.has(s), token: { user: row.user_id, personal: true }, connectionId: row.id };
+  fs.appendFile(path.join(dataDir, 'svc.log'), JSON.stringify({ t: new Date().toISOString(), who: req.svc.principal, user: row.user_id, m: req.method, p: req.originalUrl.split('?')[0] }) + '\n', { mode: 0o600 }, () => {});
+  next();
+});
 
 function wrap(fn, status = 200) {
   return (req, res) => {
@@ -145,7 +158,7 @@ router.get(
 // token may see, each with the note it hangs under. ?phone= / ?email= match on digits (last 9, so
 // +46 70 and 070 agree) / lower-cased address; ?q= on the name; ?space= as for /notes. Encrypted
 // payloads can't be read here and are left out. Used by appsystem's customer <-> contact link.
-const phoneKey = (s) => String(s || '').replace(/\D/g, '').slice(-9);
+const phoneKey = require('../../public/phone.js').matchKey;
 
 router.get(
   '/contacts',
@@ -226,6 +239,13 @@ router.post(
     return shape(note, false);
   }, 201)
 );
+
+// A connection made in the browser ends itself (the app's Disconnect); a `svc token` is revoked with the CLI.
+router.delete('/connection', (req, res) => {
+  if (!req.svc.connectionId) return res.status(404).json({ error: 'not a browser connection' });
+  db.prepare('UPDATE app_connections SET revoked_at = ? WHERE id = ?').run(new Date().toISOString(), req.svc.connectionId);
+  res.json({ ok: true });
+});
 
 router.get(
   '/notes/:id',

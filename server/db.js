@@ -230,6 +230,12 @@ if (!userCols.some((c) => c.name === 'onboarding_cleared_at')) {
   db.exec('ALTER TABLE users ADD COLUMN onboarding_cleared_at TEXT');
 }
 
+// Default country dial code ('+46' when unset) for contact phone numbers typed
+// without one — see public/phone.js and Settings -> Account -> Phone numbers.
+if (!userCols.some((c) => c.name === 'phone_country')) {
+  db.exec('ALTER TABLE users ADD COLUMN phone_country TEXT');
+}
+
 // Themes (see public/themes.js). users.theme_prefs = JSON { active, custom[] }
 // for the account-wide app theme; notes.theme = JSON style for one note, and
 // theme_children = 1 lets it cascade to that note's inferred sub notes.
@@ -304,6 +310,21 @@ db.exec(`
 
 // Single-use magic-link login tokens. The URL carries the raw 32-byte secret;
 // only its sha256 is stored here. Short-lived; consumed_at is stamped on use.
+// Another app's access to one user's notes, approved by that user in /connect/<app> (routes/connect.js). Same job as
+// a `svc token` but made by the user in the browser; only the sha256 is kept. Used by routes/svc.js.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS app_connections (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    app TEXT NOT NULL,
+    hash TEXT NOT NULL UNIQUE,
+    scopes TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    revoked_at TEXT
+  );
+  CREATE INDEX IF NOT EXISTS idx_app_connections_user ON app_connections (user_id, app);
+`);
+
 db.exec(`
   CREATE TABLE IF NOT EXISTS login_tokens (
     token_hash TEXT PRIMARY KEY,
@@ -818,6 +839,39 @@ if (db.pragma('user_version', { simple: true }) < 4) {
     }
   })();
   db.pragma('user_version = 4');
+}
+
+// One-time: every existing contact note's phone number converted to E.164
+// (public/phone.js), so "0707364022" and "+46707364022" stop being two shapes
+// of the same number. A value that doesn't look like a dialable number (a name
+// typed into the phone field, a short code) is left exactly as it was.
+// No updated_at bump — clients pick the new payload up from the warm cache
+// (GET /api/notes/full), which compares attachment_path, not timestamps.
+if (db.pragma('user_version', { simple: true }) < 5) {
+  const phone = require('../public/phone.js');
+  const dialFor = new Map();
+  const rows = db
+    .prepare("SELECT id, user_id, attachment_path FROM notes WHERE type = 'contact' AND attachment_path IS NOT NULL")
+    .all();
+  const setPath = db.prepare('UPDATE notes SET attachment_path = ? WHERE id = ?');
+  db.transaction(() => {
+    for (const r of rows) {
+      let c;
+      try {
+        c = JSON.parse(r.attachment_path);
+      } catch {
+        continue; // not a contact payload (or ciphertext) — nothing to convert
+      }
+      if (!c || typeof c !== 'object' || !c.phone) continue;
+      if (!dialFor.has(r.user_id)) {
+        const u = db.prepare('SELECT phone_country FROM users WHERE id = ?').get(r.user_id);
+        dialFor.set(r.user_id, phone.dialCode(u && u.phone_country));
+      }
+      const next = phone.normalize(c.phone, dialFor.get(r.user_id));
+      if (next !== c.phone) setPath.run(JSON.stringify({ ...c, phone: next }), r.id);
+    }
+  })();
+  db.pragma('user_version = 5');
 }
 
 module.exports = db;

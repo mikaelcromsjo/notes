@@ -5,6 +5,7 @@ const sessions = require('../sessions');
 const authBackend = require('../auth-backend');
 const { ensureWidgetToken, ensureCalendarToken } = require('../widget-token');
 const encryption = require('../encryption');
+const phone = require('../../public/phone.js');
 
 const router = express.Router();
 
@@ -15,7 +16,9 @@ const LEGACY_COOKIE = 'nico_uid';
 router.get('/', (req, res) => {
   // auth: which login the sign-in screen shows (server/auth-backend.js)
   if (!req.userId) return res.json({ user: null, auth: authBackend.publicInfo() });
-  const user = db.prepare('SELECT id, email, calendar_fetched_at FROM users WHERE id = ?').get(req.userId);
+  const user = db
+    .prepare('SELECT id, email, calendar_fetched_at, phone_country FROM users WHERE id = ?')
+    .get(req.userId);
   if (!user) return res.json({ user: null, auth: authBackend.publicInfo() });
 
   res.json({
@@ -29,6 +32,10 @@ router.get('/', (req, res) => {
     // whether this account's note content is ciphertext, and (if so) whether
     // *this* device still needs the recovery key re-entered to unlock it.
     encryption: encryption.getPrefs(db, user.id),
+    // Country code a contact's phone number is read against when it was typed
+    // without one (public/phone.js). null = never picked, so the client offers
+    // its own locale guess and the server falls back to phone.DEFAULT_DIAL.
+    phoneCountry: user.phone_country || null,
   });
 });
 
@@ -58,6 +65,18 @@ router.post('/calendar-token', (req, res) => {
     req.userId
   );
   res.json({ calendarToken: token });
+});
+
+// Default country dial code for contact phone numbers (Settings -> Account ->
+// Phone numbers). Only changes what *new* numbers typed without a country code
+// become — contacts already stored keep their own.
+router.post('/phone-country', (req, res) => {
+  if (!req.userId) return res.status(401).json({ error: 'no active session' });
+  const raw = String((req.body && req.body.phoneCountry) || '').trim();
+  const dial = raw ? phone.dialCode(raw) : '';
+  if (!phone.DIALS.has(dial)) return res.status(400).json({ error: 'unknown country code' });
+  db.prepare('UPDATE users SET phone_country = ? WHERE id = ?').run(dial, req.userId);
+  res.json({ phoneCountry: dial });
 });
 
 // Legacy unauthenticated "log in with just an email" — removed. A session is

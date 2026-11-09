@@ -25,6 +25,7 @@ const SHELL_ASSETS = [
   '/store.js',
   '/crypto.js',
   '/themes.js',
+  '/phone.js',
   '/style.css',
   '/manifest.webmanifest',
 ];

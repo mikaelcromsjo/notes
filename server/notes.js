@@ -9,6 +9,7 @@ const history = require('./history');
 const { uploadsDir } = require('./upload-config');
 const { uploadedFileType } = require('./attachment-kind');
 const { describeFile } = require('./file-title');
+const { summarizeIcs } = require('./ics-summary');
 const {
   buildHierarchy,
   hierarchyParentsMap,
@@ -24,11 +25,19 @@ const { computeNeighbors } = require('./neighbors');
 const { resolveNoteAccess, scopeOf } = require('./note-access');
 const { extractTags } = require('./tags');
 const themes = require('../public/themes.js');
+const phone = require('../public/phone.js');
 const { ownsUpload, sweepImages } = require('./routes/theme');
 const encryption = require('./encryption');
 const { HttpError } = require('./http-error');
 
 const now = () => new Date().toISOString();
+
+// Country code a contact's phone number is read against when it was typed
+// without one (users.phone_country, Settings -> Account -> Phone numbers).
+function defaultDialFor(db, userId) {
+  const row = db.prepare('SELECT phone_country FROM users WHERE id = ?').get(userId);
+  return phone.dialCode(row && row.phone_country);
+}
 
 // Coerce a lat/lon pair from a request body into finite numbers, or null if
 // absent/invalid — OR, once the account has encryption on, accept an opaque
@@ -739,6 +748,7 @@ function createAttachmentNote(db, userId, parentId, body, file) {
   let attachmentPath = null;
   let attachmentSize = null;
   let defaultTitle = 'Attachment';
+  let icsContent = '';
 
   if (type === 'image' || type === 'audio' || type === 'file') {
     if (!file) throw new HttpError(400, 'a supported file is required');
@@ -754,13 +764,22 @@ function createAttachmentNote(db, userId, parentId, body, file) {
     attachmentPath = `/uploads/${file.filename}`;
     attachmentSize = file.size;
     defaultTitle = describeFile(type, file);
+    if (type === 'file' && /\.ics$/i.test(file.filename || '')) {
+      const ics = summarizeIcs(file);
+      if (ics) {
+        icsContent = ics.content;
+        if (ics.title) defaultTitle = ics.title;
+      }
+    }
   } else if (type === 'contact') {
     if (!contactName || !contactName.trim()) {
       throw new HttpError(400, 'contactName is required for contact attachments');
     }
     attachmentPath = JSON.stringify({
       name: contactName.trim(),
-      phone: contactPhone || '',
+      // Always stored with a country code — public/phone.js, one rule for
+      // every way a contact gets written (picker, editor, mail-in, .vcf, svc).
+      phone: phone.normalize(contactPhone, defaultDialFor(db, userId)),
       email: contactEmail || '',
     });
     defaultTitle = contactName.trim();
@@ -773,7 +792,7 @@ function createAttachmentNote(db, userId, parentId, body, file) {
   }
 
   const title = (body.title && body.title.trim()) || defaultTitle;
-  const content = body.content || '';
+  const content = [icsContent, body.content].filter(Boolean).join('\n\n');
   const { lat, lon, geo } = parseGeo(body);
 
   const insertNote = db.prepare(
@@ -878,7 +897,9 @@ function replaceAttachment(db, userId, id, body, file) {
     }
     attachmentPath = JSON.stringify({
       name: contactName.trim(),
-      phone: contactPhone || '',
+      // Always stored with a country code — public/phone.js, one rule for
+      // every way a contact gets written (picker, editor, mail-in, .vcf, svc).
+      phone: phone.normalize(contactPhone, defaultDialFor(db, userId)),
       email: contactEmail || '',
     });
   } else if (type === 'app') {

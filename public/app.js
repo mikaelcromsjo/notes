@@ -2473,6 +2473,20 @@
   // GET /api/session. See calendarFeedLive().
   let calendarToken = null;
   let calendarFetchedAt = null;
+  // Contact phone numbers are stored in E.164 (public/phone.js). phoneCountry
+  // mirrors GET /api/session's field: the account's default country code for a
+  // number typed without one, or null = never picked, in which case this device
+  // guesses from its locale (and the server falls back to +46).
+  const Phone = window.NicoPhone;
+  let phoneCountry = null;
+  const contactDial = () => Phone.dialCode(phoneCountry || Phone.detectDial() || Phone.DEFAULT_DIAL);
+  // Rewrite a phone <input> in place, so what gets saved is what's on screen.
+  function attachPhoneNormalize(input) {
+    input.addEventListener('blur', () => {
+      const next = Phone.normalize(input.value, contactDial());
+      if (next !== input.value) input.value = next;
+    });
+  }
   // Zero-knowledge note-content encryption (docs/plan/08-offline-privacy.md
   // §3.3/§3.4) — see the "Encryption" block below (near the api object) for
   // the actual encrypt/decrypt seam. encPrefs mirrors GET /api/session's
@@ -6367,6 +6381,7 @@
     calendarToken = sess.calendarToken || null;
     calendarFetchedAt = sess.calendarFetchedAt || null;
     encPrefs = sess.encryption || null;
+    phoneCountry = sess.phoneCountry || null;
     await loadEncKeyFromStore();
     accountBtn.title = `Signed in as ${currentUser.email}`;
     loadThemePrefsLocal();
@@ -6944,6 +6959,7 @@
     };
     const name = field('👤', 'Name', contact.name, 'Full name', 'text', 'name');
     const phone = field('📞', 'Phone', contact.phone, 'Optional', 'tel', 'tel');
+    attachPhoneNormalize(phone);
     const email = field('✉️', 'Email', contact.email, 'Optional', 'email', 'email');
     form.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
@@ -6975,7 +6991,7 @@
       const formData = new FormData();
       formData.set('type', 'contact');
       formData.set('contactName', newName);
-      formData.set('contactPhone', phone.value.trim());
+      formData.set('contactPhone', Phone.normalize(phone.value, contactDial()));
       formData.set('contactEmail', email.value.trim());
       if (note.title === (contact.name || '')) formData.set('title', newName);
       save.disabled = true;
@@ -10591,7 +10607,7 @@
       }
       formData.set('type', 'contact');
       formData.set('contactName', name);
-      formData.set('contactPhone', pickerContactPhone.value);
+      formData.set('contactPhone', Phone.normalize(pickerContactPhone.value, contactDial()));
       formData.set('contactEmail', pickerContactEmail.value);
     } else if (style === 'app') {
       const uri = pickerAppUri.value.trim();
@@ -10658,12 +10674,13 @@
     pickerRecordStatus.textContent = 'Recording…';
   });
 
+  attachPhoneNormalize(pickerContactPhone);
   pickerContactPickBtn.addEventListener('click', async () => {
     try {
       const [picked] = await navigator.contacts.select(['name', 'tel', 'email'], { multiple: false });
       if (!picked) return;
       pickerContactName.value = (picked.name && picked.name[0]) || '';
-      pickerContactPhone.value = (picked.tel && picked.tel[0]) || '';
+      pickerContactPhone.value = Phone.normalize((picked.tel && picked.tel[0]) || '', contactDial());
       pickerContactEmail.value = (picked.email && picked.email[0]) || '';
     } catch {
       // cancelled or unsupported
@@ -14548,8 +14565,47 @@
     renderSharesSection();
     renderMailIn();
     renderRootNoteSection();
+    renderPhoneCountry();
     renderSnapshots();
     accountOverlay.classList.remove('hidden');
+  });
+
+  // --- Phone numbers (Account section) ----------------------------------
+  // The default country code a contact's phone number is read against when it
+  // was typed without one. Unset = this device's locale guess, only stored once
+  // the user actually picks something; existing contacts keep their own numbers.
+  const phoneCountrySelect = document.getElementById('account-phone-country');
+  const phoneCountryStatus = document.getElementById('phone-country-status');
+  Phone.COUNTRIES.forEach((c) => {
+    const opt = document.createElement('option');
+    opt.value = c.dial;
+    opt.textContent = `${c.name} (${c.dial})`;
+    phoneCountrySelect.appendChild(opt);
+  });
+  function renderPhoneCountry() {
+    const detected = Phone.detectDial();
+    phoneCountrySelect.value = contactDial();
+    phoneCountryStatus.textContent = phoneCountry
+      ? `New numbers without a country code become ${phoneCountry}…`
+      : detected
+        ? `Detected ${detected} from this device — pick one to make it stick.`
+        : `Defaulting to ${Phone.DEFAULT_DIAL} until you pick one.`;
+  }
+  phoneCountrySelect.addEventListener('change', async () => {
+    const dial = phoneCountrySelect.value;
+    try {
+      const res = await fetch('/api/session/phone-country', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phoneCountry: dial }),
+      });
+      if (!res.ok) throw new Error('save failed');
+      phoneCountry = (await res.json()).phoneCountry || dial;
+      renderPhoneCountry();
+    } catch {
+      toast("Couldn't save the country code.");
+      renderPhoneCountry();
+    }
   });
 
   // --- Signed-in devices (Account section) ------------------------------

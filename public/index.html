@@ -19,6 +19,7 @@
   <link rel="stylesheet" href="style.css" />
   <!-- Paint the last-used theme's colours before first render (no light flash). -->
   <script src="themes.js"></script>
+  <script src="phone.js"></script>
   <script>NicoThemes.boot();</script>
 </head>
 <body>
@@ -413,6 +414,13 @@
             <div class="settings-btn-row">
               <button id="root-note-change-btn" class="secondary">Change…</button>
             </div>
+
+            <label class="settings-label settings-btn-row-spaced" for="account-phone-country">Phone numbers</label>
+            <p class="settings-desc">Contacts are stored with a country code, so the same number always looks the same. A number typed without one is read as local to this country.</p>
+            <div class="settings-inline-row">
+              <select id="account-phone-country"></select>
+            </div>
+            <p class="settings-desc" id="phone-country-status"></p>
 
             <label class="settings-label settings-btn-row-spaced">App version</label>
             <p class="settings-desc" id="update-status">The app updates itself in the background; check now to pick up a new version straight away.</p>

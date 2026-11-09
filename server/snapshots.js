@@ -32,7 +32,7 @@ const STAGING_TTL_MS = 60 * 60 * 1000;
 // Every table a restore replaces, in insert order (notes first).
 const TABLES = ['notes', 'links', 'personal_refs', 'tabs', 'reminders', 'reminder_events', 'nav_events', 'import_source', 'history'];
 // The users columns that travel with an account backup.
-const USER_COLS = ['digest_cadence', 'digest_hour', 'digest_tz', 'digest_channel', 'theme_prefs', 'root_note_id'];
+const USER_COLS = ['digest_cadence', 'digest_hour', 'digest_tz', 'digest_channel', 'theme_prefs', 'root_note_id', 'phone_country'];
 const ATTACHMENT_TYPES = new Set(['image', 'audio', 'file']);
 const NOTE_STATUSES = new Set(['active', 'waiting', 'todo', 'done', 'deleted']);
 

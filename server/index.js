@@ -166,6 +166,8 @@ app.use('/api/mail-in', mailInRouter);
 
 // Machine API for scripts and the mailrouter: bearer tokens, localhost only, its
 // own guard (server/svc-auth.js), no cookies. See routes/svc.js.
+// "Connect <app>": the user's approval in the browser (own cookie check inside), so above the /api gate.
+app.use('/connect', require('./routes/connect'));
 app.use('/_svc', svcRouter);
 
 // Everything below the session endpoint needs a user.
