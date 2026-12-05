@@ -5013,6 +5013,8 @@
     try {
       candidates = (await api.getShareCandidates(note.id)).notes;
     } catch (e) {
+      // The private link needs no server, so it is still offered offline.
+      if (!navigator.onLine) return openActionMenu(anchor, [privateLinkItem(note)]);
       toast(e.message || "Couldn't prepare this note for sharing.");
       return;
     }
@@ -5068,6 +5070,7 @@
         },
       })),
       previewLinkItem(anchor, note),
+      privateLinkItem(note),
     ];
     openActionMenu(anchor, items);
   }
@@ -5082,7 +5085,22 @@
     onClick: () => previewLinkFlow(anchor, note),
   });
 
-  async function copyPreviewLink(url, msg) {
+  // "Private link": the note's own #id address, which the installed app has
+  // no address bar to copy from. It grants nothing — it opens only for
+  // someone signed in who can already see the note.
+  const privateLinkItem = (note) => ({
+    label: '🔑 Private link',
+    onClick: () => {
+      // Created offline: still a tmp: id, which means nothing elsewhere.
+      if (!Number.isInteger(note.id)) return toast('This note gets its number once it has synced.');
+      copyLink(
+        `${location.origin}/#${note.id}`,
+        `Private link to #${note.id} copied — it opens only for someone who can already see the note.`
+      );
+    },
+  });
+
+  async function copyLink(url, msg) {
     try {
       await navigator.clipboard.writeText(url);
       toast(msg, { duration: 6000 });
@@ -5115,14 +5133,14 @@
       if (!token) {
         const made = await api.createPreviewLink(note.id);
         refreshPreviewEyes();
-        await copyPreviewLink(
+        await copyLink(
           urlFor(made.token),
           `Preview link copied — anyone with it can read “${name}” and everything under it.`
         );
         return;
       }
       openActionMenu(anchor, [
-        { label: '📋 Copy preview link', onClick: () => copyPreviewLink(urlFor(token), 'Preview link copied.') },
+        { label: '📋 Copy preview link', onClick: () => copyLink(urlFor(token), 'Preview link copied.') },
         { label: '👁️ Open preview', onClick: () => window.open(urlFor(token), '_blank', 'noopener') },
         {
           label: '🚫 Turn off preview link',
@@ -10123,6 +10141,14 @@
             ...(currentSpace.role === 'owner'
               ? [{ label: '👁️ Preview link…', onClick: async () => previewLinkFlow(anchor(), await focus()) }]
               : []),
+            // Any role. full(), not focus(): copying needn't move the grid.
+            {
+              label: '🔑 Private link',
+              onClick: async () => {
+                const n = await full();
+                if (n) privateLinkItem(n).onClick();
+              },
+            },
           ]),
     ];
   }
