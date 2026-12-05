@@ -36,7 +36,7 @@ Open the one the task needs — none of this is in this file.
 | [docs/backup-restore.md](docs/backup-restore.md) | undo coverage, snapshots, backup/export/import and their formats |
 | [docs/themes.md](docs/themes.md) | theming, `themes.js`, per-note styles |
 | [docs/ocr.md](docs/ocr.md) | 🔎 Read text, the receipt/invoice fences, the app's one Claude call |
-| [docs/encryption.md](docs/encryption.md) | the opt-in encrypted account and its invariants |
+| [docs/encryption.md](docs/encryption.md) | the per-note 🔒 lock, the account-wide switch, and their invariants |
 | [docs/server-map.md](docs/server-map.md) · [docs/client-map.md](docs/client-map.md) | which file does what, server and client |
 | [docs/strategy.md](docs/strategy.md) · [docs/plan/](docs/plan/) | where the app is going |
 | `notes-android/CLAUDE.md` | the widget APK |

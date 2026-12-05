@@ -221,6 +221,23 @@ it.
   activates offline). Treat as a separate, later milestone (3.6) rather than
   bundling it in.
 
+### 3.4b Per-note encryption (shipped 2026-12-05, after the fact)
+
+3.4 as planned was all-or-nothing: one switch, every note. In practice the
+interesting case is the opposite — a mostly-plaintext account with a handful
+of notes that should not be readable server-side. Shipped as `notes.encrypted`
+(one flag per note) on top of everything above, with the same key, the same
+`ncv1:` format and the same sweep. The account-wide switch stays, as "lock
+everything, including everything written from now on".
+
+The only genuinely new question it raised: the server can no longer answer
+"is this account encrypted?" with a single column, so every server-side read
+of `content` has to decide per row instead. Most already did
+(`isCipher` in `/_svc/`, the preview-link route, the agenda's `LIKE '%[ ]%'`
+prefilter, which simply never matches base64) — only FTS snippets and the
+Android widget's snippet were still keyed off `enc_enabled_at` and had to
+move to sniffing the row. See `docs/encryption.md`.
+
 ### 3.5 Move content-dependent server logic to the client
 
 Once `content` is ciphertext, these three server-side reads stop working and

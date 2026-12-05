@@ -7,6 +7,7 @@ const { listRefsForNote } = require('../shares');
 const themes = require('../../public/themes.js');
 const { cleanPrefs } = require('./theme');
 const location = require('../location');
+const { isCipher } = require('../encryption');
 const reminders = require('../reminders');
 
 const router = express.Router();
@@ -16,7 +17,7 @@ const SNIPPET_LEN = 280;
 function userForToken(token) {
   if (typeof token !== 'string' || token.length < 16) return null;
   return (
-    db.prepare('SELECT id, enc_enabled_at FROM users WHERE widget_token = ?').get(token) || null
+    db.prepare('SELECT id FROM users WHERE widget_token = ?').get(token) || null
   );
 }
 
@@ -234,11 +235,13 @@ router.get('/', (req, res) => {
     };
   });
 
-  // Once the account has opted into content encryption, `center.content` is
-  // ciphertext — this native RemoteViews widget has no crypto of its own (see
-  // docs/plan/08-offline-privacy.md's widget risk note), so drop the snippet
-  // to title-only rather than show garbled bytes.
-  const snippet = user.enc_enabled_at
+  // A locked note — or any note at all on an account-wide encrypted account
+  // — holds `ncv1:` ciphertext, and this native RemoteViews widget has no
+  // crypto of its own (see docs/plan/08-offline-privacy.md's widget risk
+  // note). Checked on the row itself rather than on the account flag, so a
+  // single locked note (docs/encryption.md) drops to title-only while the
+  // rest of the account still gets a snippet.
+  const snippet = isCipher(center.content)
     ? ''
     : (center.content || '').replace(/\s+/g, ' ').trim().slice(0, SNIPPET_LEN);
 

@@ -6,10 +6,12 @@
 //
 // Format written to notes.content once an account has opted in:
 //   "ncv1:" + base64(iv, 12 bytes) + ":" + base64(AES-GCM ciphertext)
-// There is no per-note "is this encrypted" flag: encryption is an
-// account-wide, one-way switch (see server/encryption.js's enc_enabled_at),
-// so the caller always knows from GET /api/session whether to expect this
-// format for the signed-in account.
+// Every call site decides *whether* to encrypt; this file only knows how.
+// Two things turn it on (see server/encryption.js and docs/encryption.md):
+// the per-note lock (notes.encrypted — one note at a time) and the
+// account-wide one-way switch (enc_enabled_at — every note). Readers never
+// need either flag: isEncrypted() below sniffs the prefix off the stored
+// bytes, which is what lets a mixed account work at all.
 (() => {
   const PREFIX = 'ncv1:';
   const PBKDF2_HASH = 'SHA-256';

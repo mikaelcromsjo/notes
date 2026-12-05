@@ -223,6 +223,22 @@ for (const [name, decl] of encCols) {
   }
 }
 
+// Per-note content encryption (docs/encryption.md). notes.encrypted = 1 means
+// "this one note's `content` is `ncv1:` ciphertext", independent of the
+// account-wide switch above: an account with a recovery key set up
+// (enc_salt) but enc_enabled_at still NULL encrypts only the notes the user
+// locked with the 🔒 action. The flag is what the server reasons about — it
+// can neither encrypt nor decrypt, so it needs a record of which rows are
+// *supposed* to be ciphertext to tell "locked on purpose" from "written in
+// the clear by something with no key" (mail-in, the importer, a restore, a
+// note moved out of a space) — that's encryption.js's shouldBeCipher /
+// pending() sweep. A note inside a shared space is always plaintext
+// whatever this says (no other member has the key), and keeping the flag
+// set while it's in there is what re-encrypts it if it ever moves back out.
+if (!noteColumns.some((c) => c.name === 'encrypted')) {
+  db.exec('ALTER TABLE notes ADD COLUMN encrypted INTEGER NOT NULL DEFAULT 0');
+}
+
 // Stamped once POST /api/onboarding/begin has wiped a fresh account's seeded
 // sample graph — doubles as a one-time-use guard (see server/onboarding.js)
 // so a repeat call can't be replayed against real notes created since.

@@ -339,7 +339,7 @@
   <div id="enc-setup-overlay" class="overlay hidden">
     <div class="picker enc-modal">
       <h2>Set up encryption</h2>
-      <p class="settings-desc">Save this recovery key somewhere safe — a password manager, printed, or written down. It unlocks your notes on any other device, and <strong>there is no way to get it back if it's lost.</strong></p>
+      <p class="settings-desc">Save this recovery key somewhere safe — a password manager, printed, or written down. It unlocks your encrypted notes on any other device, and <strong>there is no way to get it back if it's lost.</strong> Nothing is encrypted by saving it; it's the key the 🔒 action and the account-wide switch both use.</p>
       <p id="enc-recovery-key" class="enc-key-display"></p>
       <label class="settings-toggle">
         <span class="settings-toggle-text">
@@ -359,7 +359,7 @@
   <div id="enc-unlock-overlay" class="overlay hidden">
     <div class="picker enc-modal">
       <h2>Enter your recovery key</h2>
-      <p class="settings-desc">This account's note content is encrypted. Enter the recovery key you saved at setup to unlock it on this device.</p>
+      <p class="settings-desc">This account has encrypted note text. Enter the recovery key you saved at setup to read and write it on this device.</p>
       <input type="text" id="enc-unlock-input" class="enc-key-input" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX" autocapitalize="characters" autocomplete="off" spellcheck="false" />
       <div class="settings-btn-row">
         <button id="enc-unlock-cancel-btn" class="secondary">Not now</button>
@@ -577,19 +577,22 @@
 
           <section class="settings-section" data-section="privacy">
             <h3>Privacy</h3>
-            <p class="settings-desc">Encrypt your note text so the server only ever stores and syncs unreadable ciphertext. Titles and reminder times stay plain — that's what keeps push, the agenda and search-by-title working. <strong>There is no password reset:</strong> if the recovery key below is lost, that content is gone for good, by design.</p>
+            <p class="settings-desc">Encrypt your note text so the server only ever stores and syncs unreadable ciphertext — either <b>one note at a time</b>, or your whole account. Titles, attachments and reminder times stay plain — that's what keeps push, the agenda and search-by-title working. <strong>There is no password reset:</strong> if the recovery key below is lost, that content is gone for good, by design.</p>
 
             <div id="enc-panel-off">
+              <p class="settings-desc">Set up a recovery key once; after that you can encrypt individual notes whenever you like.</p>
               <div class="settings-btn-row">
                 <button id="enc-setup-btn" class="secondary">Set up encryption…</button>
               </div>
             </div>
 
             <div id="enc-panel-setup" class="hidden">
-              <p class="settings-desc">This device holds a recovery key, but your existing notes are still stored as plain text.</p>
+              <p class="settings-desc" id="enc-locked-count"></p>
+              <p class="settings-desc">To encrypt one note, long-press it (or its grid card) and pick <b>🔒 Encrypt this note</b>; the same menu removes it again. A note inside a shared space can't be encrypted — other members have no key.</p>
+              <p class="settings-desc">Or encrypt the lot: every note you have now and every note you write from then on. That can't be reversed from this screen.</p>
               <div class="settings-btn-row">
-                <button id="enc-enable-btn" class="secondary">Encrypt my notes now</button>
-                <button id="enc-cancel-setup-btn" class="secondary danger">Cancel setup</button>
+                <button id="enc-enable-btn" class="secondary">Encrypt all my notes</button>
+                <button id="enc-cancel-setup-btn" class="secondary danger">Forget the key</button>
               </div>
               <p class="settings-desc" id="enc-setup-panel-status"></p>
             </div>

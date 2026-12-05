@@ -34,6 +34,14 @@ router.delete('/setup', wrap((req) => encryption.cancelSetup(db, req.userId), 20
 // content already ciphertext (encrypted client-side with the derived key).
 router.post('/migrate', wrap((req) => encryption.migrate(db, req.userId, req.body && req.body.items)));
 
+// Lock/unlock ONE note (docs/encryption.md) — body:
+// { encrypted: bool, content, expect }, content already converted client-side
+// and expect = the exact at-rest text it was converted from.
+router.put(
+  '/note/:id',
+  wrap((req) => encryption.setNote(db, req.userId, req.params.id, req.body))
+);
+
 // Content-encryption catch-up sweep — see server/encryption.js's pending().
 router.get('/pending', wrap((req) => encryption.pending(db, req.userId)));
 // body: { items: [{id, content, expect}] } — content already converted

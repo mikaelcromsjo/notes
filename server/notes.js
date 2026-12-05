@@ -65,7 +65,7 @@ function list(db, userId) {
   return db
     .prepare(
       `SELECT id, title, created_at, updated_at, pinned, type, status, lat, lon, geo, theme, theme_children, mail,
-              created_from_note_id, done_with_note_id,
+              created_from_note_id, done_with_note_id, encrypted,
               EXISTS (SELECT 1 FROM note_preview_tokens t WHERE t.note_id = notes.id) AS preview_link
        FROM notes WHERE user_id = ? AND share_id IS NULL AND status != 'deleted'
        ORDER BY updated_at DESC`
@@ -155,13 +155,18 @@ function encryptGeo(db, userId, items) {
 
 // Full-text search over one scope's notes ({ userId } personal, or
 // { shareId } a shared space's own graph — see hierarchy.js's scopeClause).
-// `encrypted` is always the *viewing* user's own encryption prefs, even for
-// a share: a shared note may have been contributed by a different account
-// than the one whose encryption setting is in effect for the ciphertext
-// question below, but shares don't otherwise reason about per-contributor
-// encryption anywhere else either (v1 has no concept of a "mixed" share),
-// so this just matches that same simplification.
-function searchScoped(db, scope, { q, limit: limitRaw }, encrypted) {
+//
+// Snippets are suppressed per *note*, not per account: notes_fts mirrors
+// notes.content verbatim (its triggers fire on every write, plaintext or
+// not), so a locked note's row holds `ncv1:` base64 — meaningless to match
+// on and never something to show. Each row's own content is checked
+// (encryption.isCipher) and its snippet dropped, which covers all three
+// cases with one rule: an account-wide encrypted account (every row),
+// individual locked notes (docs/encryption.md), and a shared note some
+// other member's account encrypted before encryptOutgoing learned not to.
+// A share therefore still doesn't reason about per-contributor keys — it
+// doesn't have to.
+function searchScoped(db, scope, { q, limit: limitRaw }) {
   const raw = String(q || '').trim();
   const terms = raw.toLowerCase().match(/[\p{L}\p{N}_]+/gu) || [];
   if (!terms.length) return [];
@@ -174,36 +179,24 @@ function searchScoped(db, scope, { q, limit: limitRaw }, encrypted) {
   const limit = Math.min(Math.max(Number(limitRaw) || 12, 1), 30);
   const scopeCond = scopeClause(scope, 'n');
 
-  // notes_fts mirrors notes.content verbatim (its triggers fire on every
-  // write, plaintext or not) — once this account has opted into content
-  // encryption, that column is ciphertext and indexing/snippeting it is
-  // meaningless. Narrow the query to the title column and skip snippet()
-  // entirely rather than searching or ever surfacing that ciphertext.
   try {
-    const rows = encrypted
-      ? db
-          .prepare(
-            `SELECT n.id, n.title, n.type, n.status
-             FROM notes_fts
-             JOIN notes n ON n.id = notes_fts.rowid
-             WHERE notes_fts MATCH ? AND ${scopeCond.sql} AND n.status != 'deleted'
-             ORDER BY n.status = 'done', bm25(notes_fts, 5.0, 1.0)
-             LIMIT ?`
-          )
-          .all(`{title} : (${match})`, ...scopeCond.params, limit)
-      : db
-          .prepare(
-            `SELECT n.id, n.title, n.type, n.status,
-                    snippet(notes_fts, 1, '[', ']', '…', 12) AS snippet
-             FROM notes_fts
-             JOIN notes n ON n.id = notes_fts.rowid
-             WHERE notes_fts MATCH ? AND ${scopeCond.sql} AND n.status != 'deleted'
-             ORDER BY n.status = 'done', bm25(notes_fts, 5.0, 1.0)
-             LIMIT ?`
-          )
-          .all(match, ...scopeCond.params, limit);
+    const rows = db
+      .prepare(
+        `SELECT n.id, n.title, n.type, n.status, n.content AS _content,
+                snippet(notes_fts, 1, '[', ']', '…', 12) AS snippet
+         FROM notes_fts
+         JOIN notes n ON n.id = notes_fts.rowid
+         WHERE notes_fts MATCH ? AND ${scopeCond.sql} AND n.status != 'deleted'
+         ORDER BY n.status = 'done', bm25(notes_fts, 5.0, 1.0)
+         LIMIT ?`
+      )
+      .all(match, ...scopeCond.params, limit);
+    for (const r of rows) {
+      if (encryption.isCipher(r._content)) r.snippet = '';
+      delete r._content;
+    }
     // A match with no content (title-only match, an attachment note, or an
-    // encrypted account) gets an empty snippet — fall back to the inferred
+    // encrypted one) gets an empty snippet — fall back to the inferred
     // parent's title so the result still has some disambiguating subtitle.
     if (rows.some((r) => !r.snippet)) {
       const { byId, parentOf } = buildHierarchy(scope);
@@ -229,8 +222,7 @@ function searchScoped(db, scope, { q, limit: limitRaw }, encrypted) {
 // online-only for shares" rule as getShareNotes/getShareLinks), so there's
 // no local alternative to narrow *that* one down to.
 function search(db, userId, opts) {
-  const encrypted = encryption.getPrefs(db, userId).enabled;
-  return searchScoped(db, { userId }, opts, encrypted);
+  return searchScoped(db, { userId }, opts);
 }
 
 // GTD context tags are just `@word` mentions in a note's own text (see
@@ -303,7 +295,7 @@ function setRootNote(db, userId, noteId) {
 function listFull(db, userId) {
   return db
     .prepare(
-      `SELECT id, content, attachment_path, updated_at
+      `SELECT id, content, attachment_path, updated_at, encrypted
        FROM notes WHERE user_id = ? AND share_id IS NULL AND status != 'deleted'`
     )
     .all(userId);

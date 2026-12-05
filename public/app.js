@@ -180,6 +180,7 @@
   const encEnableBtn = document.getElementById('enc-enable-btn');
   const encCancelSetupBtn = document.getElementById('enc-cancel-setup-btn');
   const encSetupPanelStatus = document.getElementById('enc-setup-panel-status');
+  const encLockedCount = document.getElementById('enc-locked-count');
   const encUnlockBtn = document.getElementById('enc-unlock-btn');
   const encSetupOverlay = document.getElementById('enc-setup-overlay');
   const encSetupCancelBtn = document.getElementById('enc-setup-cancel-btn');
@@ -562,15 +563,45 @@
   // existed at all.
   const ENC_KEY_META = () => `encKeyRaw-${currentUser && currentUser.id}`;
 
-  function encryptionActive() {
-    return Boolean(encPrefs && encPrefs.enabled && encKey);
+  // The account has a key (the setup ceremony ran) AND this device holds it,
+  // so this device can read and write ciphertext. True for both ways of
+  // using encryption: individual locked notes (notes.encrypted — see
+  // docs/encryption.md) and the account-wide switch below.
+  function encryptionReady() {
+    return Boolean(encPrefs && encPrefs.salt && encKey);
   }
 
-  // This device has opted in (has a key) but the account hasn't run the
-  // one-time migration yet (nothing encrypted server-side either way), vs.
-  // set up *and* enabled but this device specifically hasn't unlocked.
+  // The account-wide switch (server/encryption.js's enc_enabled_at): *every*
+  // personal note is ciphertext, not just the locked ones. Still what the
+  // location half (notes.geo, reminders, the GPS trail) keys off — a
+  // per-note lock covers that note's own text and position, not
+  // account-level location data.
+  function accountWideEncryption() {
+    return Boolean(encPrefs && encPrefs.enabled);
+  }
+
+  // The account has encrypted material somewhere but this device has no key
+  // — it can't read any of it. (Before the ceremony, or with the key in
+  // IndexedDB, this is false and nothing is ever shown as locked.)
   function encryptionLocked() {
-    return Boolean(encPrefs && encPrefs.enabled && !encKey);
+    return Boolean(encPrefs && encPrefs.salt && !encKey);
+  }
+
+  // Is this note's content supposed to be ciphertext? The client mirror of
+  // server/encryption.js's shouldBeCipher: a per-note lock, or everything at
+  // once under the account-wide switch. Reads the flag from whatever is
+  // freshest — allNotesCache is refetched after every write, so it is
+  // normally ahead of the offline mirror. A stale `false` here is safe but
+  // not free: the write lands as plaintext and the next
+  // sweepContentEncryption() re-encrypts it.
+  function noteLocked(id, fallback) {
+    if (accountWideEncryption()) return true;
+    const row = allNotesCache && allNotesCache.find((n) => n.id === id);
+    if (row && row.encrypted != null) return Boolean(row.encrypted);
+    if (currentNote && currentNote.id === id && currentNote.encrypted != null) {
+      return Boolean(currentNote.encrypted);
+    }
+    return Boolean(fallback && fallback.encrypted);
   }
 
   async function loadEncKeyFromStore() {
@@ -609,8 +640,12 @@
   // the one account that happened to write it — everyone else, including
   // its own owner, just sees garbage forever. See decryptIncoming below for
   // the read-side half of this.
-  async function encryptOutgoing(content) {
-    if (content === undefined || currentSpace || !encryptionActive()) return content;
+  //
+  // `locked` is this note's own notes.encrypted flag (see noteLocked above);
+  // under the account-wide switch every note is treated as locked.
+  async function encryptOutgoing(content, locked) {
+    if (content === undefined || currentSpace || !encryptionReady()) return content;
+    if (!locked && !accountWideEncryption()) return content;
     return window.NicoCrypto.encryptText(encKey, content);
   }
 
@@ -632,7 +667,7 @@
   async function decryptIncoming(content) {
     if (content == null) return content;
     if (!window.NicoCrypto.isEncrypted(content)) return content;
-    if (!encPrefs || !encPrefs.enabled || !encKey) return null;
+    if (!encryptionReady()) return null;
     try {
       return await window.NicoCrypto.decryptText(encKey, content);
     } catch {
@@ -642,8 +677,12 @@
 
   // The two "content isn't here" messages (buildNoteEditor's editable
   // placeholder, makeCenterCell's read-only one) differ only in wording.
-  function contentUnavailableMessage(short) {
-    if (encryptionLocked()) {
+  function contentUnavailableMessage(short, note) {
+    // Locked rather than uncached only when this note really is encrypted —
+    // with per-note locks (docs/encryption.md) most notes on the same
+    // account are plaintext, and "enter your recovery key" would be
+    // nonsense for one of those that simply isn't cached offline yet.
+    if (encryptionLocked() && (accountWideEncryption() || (note && note.encrypted))) {
       return short ? '🔒 Locked' : '🔒 Locked — enter your recovery key in Settings → Privacy to view this note.';
     }
     // Shared spaces have no offline mirror at all (v1 is online-only — see
@@ -671,9 +710,20 @@
   // "never for a shared-space note" exemption as encryptOutgoing above —
   // callers already treat a null return as "send plain lat/lon instead", so
   // this alone is enough to keep a shared note's geo unencrypted too.
-  async function encryptGeoOutgoing(lat, lon, extra) {
-    if (currentSpace || !encryptionActive() || lat == null || lon == null) return null;
+  //
+  // Split in two: encryptGeoBlob is the crypto ("encrypt these coordinates
+  // if this device can"), encryptGeoOutgoing adds the policy ("...and if
+  // this account encrypts location at all"). A caller that has already
+  // decided the target should be encrypted — the geo sweep over a 🔒 locked
+  // note, whose position belongs to the note — uses the blob directly.
+  async function encryptGeoBlob(lat, lon, extra) {
+    if (currentSpace || !encryptionReady() || lat == null || lon == null) return null;
     return window.NicoCrypto.encryptText(encKey, JSON.stringify({ lat, lon, ...extra }));
+  }
+
+  async function encryptGeoOutgoing(lat, lon, extra) {
+    if (!accountWideEncryption()) return null;
+    return encryptGeoBlob(lat, lon, extra);
   }
 
   // Returns null when there's nothing to decrypt, this device is locked, or
@@ -712,7 +762,14 @@
   // a non-location reminder (or one with no lat/lon yet) passes through
   // untouched.
   async function encryptReminderBody(body) {
-    if (!body || body.kind !== 'location' || !encryptionActive() || body.lat == null || body.lon == null) {
+    if (
+      !body ||
+      body.kind !== 'location' ||
+      !encryptionReady() ||
+      !accountWideEncryption() ||
+      body.lat == null ||
+      body.lon == null
+    ) {
       return body;
     }
     const { lat, lon, radiusM, ...rest } = body;
@@ -1315,7 +1372,7 @@
   // Compare-and-set on the text read, so a concurrent edit always wins; the
   // IndexedDB mirror holds plaintext either way, so nothing to update there.
   async function sweepContentEncryption() {
-    if (!encryptionActive() || !navigator.onLine) return;
+    if (!encryptionReady() || !navigator.onLine) return;
     try {
       const p = await fetch('/api/encryption/pending').then((r) => (r.ok ? r.json() : null));
       if (!p) return;
@@ -1336,6 +1393,57 @@
     }
   }
 
+  // Lock (encrypt) or unlock ONE note — the per-note half of
+  // docs/encryption.md, talking to server/encryption.js's setNote(). The
+  // server holds no key, so this device reads the note's exact at-rest text,
+  // converts it here, and posts the result together with what it converted
+  // from (compare-and-set: a concurrent edit from another device makes this
+  // fail rather than overwrite). Online only — offline there is no at-rest
+  // text to compare against, and a lock that may or may not have been
+  // applied is worse than one deferred until you're back.
+  async function setNoteLocked(id, lock) {
+    if (!navigator.onLine) throw new Error('Encrypting a note needs a connection — try again when you’re online.');
+    if (!encryptionReady()) {
+      throw new Error('This device has no key — set up or unlock encryption in Settings → Privacy.');
+    }
+    const r = await fetch(`/api/notes/${id}`);
+    if (!r.ok) throw new Error('Could not load this note.');
+    const row = await r.json();
+    if (row.share_id != null) {
+      throw new Error('A note in a shared space can’t be encrypted — move it back to your own notes first.');
+    }
+    // NULL content (an attachment note with no text of its own) is '' at
+    // rest, which is what the server's IFNULL compare-and-set expects.
+    const expect = row.content == null ? '' : row.content;
+    const held = window.NicoCrypto.isEncrypted(expect);
+    let content = expect;
+    // Already in the target encoding (a flag that drifted out of step, e.g.
+    // a note the sweep converted) — post it unchanged and just fix the flag.
+    if (lock && !held) content = await window.NicoCrypto.encryptText(encKey, expect);
+    if (!lock && held) {
+      try {
+        content = await window.NicoCrypto.decryptText(encKey, expect);
+      } catch {
+        // A key that doesn't match this ciphertext (another account wrote
+        // it, or this device holds an older key) — WebCrypto's own message
+        // says nothing useful.
+        throw new Error('This device’s key can’t read this note, so it can’t be decrypted here.');
+      }
+    }
+    // Not putJson: this route's 409s are the explanation the user needs
+    // (a concurrent edit, a note in a space), and reqJson would flatten
+    // them to "HTTP 409".
+    const res = await fetch(`/api/encryption/note/${id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ encrypted: lock, content, expect }),
+    });
+    if (!res.ok) {
+      const j = await res.json().catch(() => null);
+      throw new Error((j && j.error) || `Could not change this note’s encryption (HTTP ${res.status}).`);
+    }
+  }
+
   // Background catch-up sweep for location encryption (see server/db.js's
   // `notes.geo` comment) — unlike content, there's no one-time ceremony:
   // this just finds whatever's still plaintext across notes, geofence
@@ -1345,20 +1453,30 @@
   // (and so encrypt) what was pending. Best-effort — a failure in one table
   // doesn't stop the others, and there's always a next call to retry.
   async function sweepGeoEncryption() {
-    if (!encryptionActive()) return;
+    if (!encryptionReady()) return;
 
     try {
       const notes = await api.listNotes();
-      const pending = notes.filter((n) => !n.geo && n.lat != null && n.lon != null);
+      // A locked note's own position is part of that note, so it follows the
+      // note's flag; with no account-wide switch, an unlocked note's
+      // position stays plaintext (the map, the agenda and the geofence
+      // matcher all still work server-side for it).
+      const pending = notes.filter(
+        (n) => !n.geo && n.lat != null && n.lon != null && (accountWideEncryption() || n.encrypted)
+      );
       if (pending.length) {
-        const items = await Promise.all(
-          pending.map(async (n) => ({ id: n.id, geo: await encryptGeoOutgoing(n.lat, n.lon) }))
-        );
-        await api.encryptNoteGeo(items);
+        const items = (
+          await Promise.all(pending.map(async (n) => ({ id: n.id, geo: await encryptGeoBlob(n.lat, n.lon) })))
+        ).filter((it) => it.geo);
+        if (items.length) await api.encryptNoteGeo(items);
       }
     } catch {
       /* retry next sweep */
     }
+
+    // Reminder geofences and the GPS trail are account-level location data,
+    // not any one note's — only the account-wide switch covers them.
+    if (!accountWideEncryption()) return;
 
     try {
       const rems = await api.listAlarms();
@@ -1809,7 +1927,10 @@
       if (isTmp(id)) throw httpErr(0, 'note not synced yet');
       const note = await putJson(`/api/notes/${id}`, {
         title: p.title,
-        content: await encryptOutgoing(p.content),
+        // p.encrypted: the note's lock as it stood when the edit was queued
+        // (queueUpdateNote stamps it) — the flag can't be changed offline,
+        // and noteLocked covers the account-wide case regardless.
+        content: await encryptOutgoing(p.content, noteLocked(id, p)),
         baseUpdatedAt: p.baseUpdatedAt || null,
         clientUpdatedAt: p.clientUpdatedAt || null,
       });
@@ -2166,6 +2287,10 @@
         id,
         title: data.title,
         content: data.content,
+        // Whether this note is 🔒 locked, as of when the edit was made — so
+        // the outbox still encrypts it correctly hours later, even if
+        // allNotesCache has been rebuilt since (see sendEntry's note.update).
+        encrypted: prev && prev.encrypted ? 1 : 0,
         baseUpdatedAt: prev._serverUpdatedAt || prev.updated_at || null,
         clientUpdatedAt: ts,
       },
@@ -3964,7 +4089,7 @@
         try {
           const note = await putJson(`/api/notes/${id}`, {
             title: data.title,
-            content: await encryptOutgoing(data.content),
+            content: await encryptOutgoing(data.content, noteLocked(id, prev)),
             baseUpdatedAt: prev._serverUpdatedAt || prev.updated_at || null,
             clientUpdatedAt: new Date().toISOString(),
           });
@@ -4869,7 +4994,7 @@
   // (server/shares.js's decryptMoved, same transaction). Throws when this
   // device can't decrypt them, so nothing moves half-readable.
   async function plaintextForShare(ids) {
-    if (!(encPrefs && encPrefs.enabled)) return [];
+    if (!(encPrefs && encPrefs.salt)) return [];
     if (!encKey) throw new Error('Unlock this device first (Settings → Privacy) — your notes are encrypted.');
     const want = new Set(ids.map(Number));
     const rows = await fetch('/api/notes/full').then((r) => (r.ok ? r.json() : Promise.reject(new Error('Could not load the notes to share.'))));
@@ -5066,8 +5191,8 @@
       msg.className = 'confirm-message';
       msg.textContent =
         'These notes move into the space (they leave your personal notes). Untick any that should stay private.' +
-        (encPrefs && encPrefs.enabled
-          ? ' Notes in a space are not encrypted (other members have no key), so the server can read these until they move back out.'
+        (encPrefs && encPrefs.salt
+          ? ' Notes in a space are not encrypted (other members have no key), so the server can read these — including any 🔒 locked one — until they move back out.'
           : '');
       let nameInput = null;
       if (!share) {
@@ -7030,6 +7155,13 @@
       parts.push(gps);
     }
 
+    if (!accountWideEncryption() && noteLocked(note.id, note)) {
+      const lock = document.createElement('span');
+      lock.textContent = '🔒 encrypted';
+      lock.title = 'Only this note’s text is encrypted; its title is not. Long-press the note to remove it.';
+      parts.push(lock);
+    }
+
     if (note.created_from_note_id) {
       const source = allNotesCache.find((n) => n.id === note.created_from_note_id);
       const from = document.createElement('a');
@@ -7545,7 +7677,7 @@
 
     const content = document.createElement('textarea');
     content.className = 'center-content' + (contentCached ? '' : ' offline-unavailable');
-    content.value = contentCached ? currentNote.content : contentUnavailableMessage(false);
+    content.value = contentCached ? currentNote.content : contentUnavailableMessage(false, currentNote);
     content.placeholder = 'Write here…';
     content.readOnly = !contentCached;
 
@@ -7875,7 +8007,7 @@
       // contentUnavailableMessage) this device hasn't unlocked encryption.
       // Distinct from the "Write here…" invitation below, which would
       // otherwise wrongly suggest an empty note.
-      content.textContent = contentUnavailableMessage(true);
+      content.textContent = contentUnavailableMessage(true, currentNote);
     }
 
     cell.appendChild(title);
@@ -8103,6 +8235,12 @@
     if (TYPE_ICON[note.type]) parts.push([TYPE_ICON[note.type], note.type]);
     if (note.mail || (cached && cached.mail)) parts.push(['✉️', 'from email']);
     if (note.pinned || (cached && cached.pinned)) parts.push(['📌', 'pinned']);
+    // Per-note encryption (docs/encryption.md). Not shown on an account-wide
+    // encrypted account: there every note carries it, so the badge would be
+    // on every card and say nothing.
+    if (!accountWideEncryption() && (note.encrypted || (cached && cached.encrypted))) {
+      parts.push(['🔒', 'encrypted']);
+    }
     const kinds = new Set(alarms.filter((a) => a.noteId === note.id).map((a) => a.kind || 'time'));
     for (const kind of ['time', 'anytime', 'location']) {
       if (kinds.has(kind)) parts.push([REMINDER_KIND_ICON[kind], `${kind} reminder`]);
@@ -9414,11 +9552,14 @@
     }));
 
     // Secondary lists (server-computed): notes flagged to-do, then notes
-    // carrying open `- [ ]` tasks in their body. Once this account's content
-    // is encrypted, the server can't compute these any more — recompute
-    // locally instead (see localOpenTasksAndTodos above).
+    // carrying open `- [ ]` tasks in their body. The server can't see into
+    // ciphertext, so as soon as this account encrypts anything at all — one
+    // locked note is enough (docs/encryption.md) — its answer for the
+    // personal half is incomplete and the local recompute replaces it
+    // wholesale (see localOpenTasksAndTodos above; it scans every personal
+    // note in the plaintext mirror, locked or not).
     const extra = await api.agenda();
-    if (extra && encryptionActive()) {
+    if (extra && encryptionReady()) {
       // Space notes are plaintext (only personal ones are encrypted), so the
       // server's rows for them — tagged shareId — are right and stay; only
       // the personal half is swapped for the local recompute.
@@ -10016,6 +10157,70 @@
     if (!noteOverlay.classList.contains('hidden')) renderNoteFullscreen();
   }
 
+  // The 🔒 row in the card menu (docs/encryption.md). Absent when there is
+  // nothing to decide: inside a shared space (no key the other members
+  // have), and on an account whose every note is already encrypted by the
+  // account-wide switch. First use runs the recovery-key ceremony, then
+  // locks the note it was asked about.
+  function noteLockMenuItem(n, after) {
+    if (currentSpace || n.share_id != null || accountWideEncryption()) return null;
+    const locked = Boolean(noteLocked(n.id, n));
+
+    const apply = async (lock) => {
+      try {
+        await setNoteLocked(n.id, lock);
+        // Only the flag changes — the text is the same text, so the patch
+        // below is the whole update. Deliberately NOT a re-fetch of the
+        // note: that would overwrite whatever is in the open editor, debounced
+        // keystrokes included. (A save that lands mid-lock instead makes the
+        // compare-and-set fail, which is what the caught error says.)
+        await after({ encrypted: lock ? 1 : 0 });
+        toast(lock ? '🔒 This note is encrypted.' : 'Encryption removed from this note.');
+      } catch (e) {
+        toast(e.message || 'Could not change this note’s encryption.');
+      }
+    };
+
+    if (locked) {
+      return {
+        label: '🔓 Remove encryption',
+        onClick: async () => {
+          // Removing it means decrypting it, which this device can't do
+          // without the key — say so before asking anything.
+          if (encryptionLocked()) {
+            return toast('Unlock this device first — Settings → Privacy.');
+          }
+          const ok = await confirmDialog(
+            `Store “${n.title}” as plain text again? The server will be able to read this note’s text from then on.`,
+            { confirmLabel: 'Remove encryption' }
+          );
+          if (ok) await apply(false);
+        },
+      };
+    }
+
+    return {
+      label: '🔒 Encrypt this note',
+      onClick: async () => {
+        if (encryptionLocked()) {
+          return toast('Unlock this device first — Settings → Privacy.');
+        }
+        const ok = await confirmDialog(
+          `Encrypt “${n.title}”? Only this note’s text is scrambled — its title, attachments, reminders and position stay readable to the server, which is what keeps search, the agenda and reminders working. ` +
+            (encPrefs && encPrefs.salt
+              ? 'It opens on any device that has your recovery key.'
+              : 'You’ll be given a recovery key to save — without it the text is gone for good.'),
+          { confirmLabel: 'Encrypt' }
+        );
+        if (!ok) return;
+        // No key for this account yet: run the one-time ceremony, then come
+        // straight back and lock the note that asked for it.
+        if (!(encPrefs && encPrefs.salt)) return openEncSetupCeremony(() => apply(true));
+        await apply(true);
+      },
+    };
+  }
+
   function openCardMenu(anchor, card, { isCenter = false } = {}) {
     const n = allNotesCache.find((x) => x.id === card.id) || card;
     const status = CARD_STATUSES.some(([s]) => s === n.status) ? n.status : 'active';
@@ -10083,6 +10288,9 @@
         }),
       },
       ...(!isCenter && !card.isRef ? [{ label: '🔀 Connection', children: relationMenuItems(currentId, card) }] : []),
+      ...(card.isRef
+        ? []
+        : [noteLockMenuItem(n, (patch) => refreshAfterCardAction(n.id, patch))].filter(Boolean)),
       {
         label: '🗑️ Delete',
         onClick: async () => {
@@ -15126,7 +15334,7 @@
   // ![](/uploads/…) embeds in encrypted text — this device adds those.
   attachmentsBtn.addEventListener('click', async () => {
     let names = [];
-    if (encPrefs && encPrefs.enabled) {
+    if (encPrefs && encPrefs.salt) {
       try {
         names = [...new Set((await fullDecryptedNotes()).flatMap((n) => uploadNamesIn(n.content)))];
       } catch (e) {
@@ -15513,15 +15721,35 @@ Generated ${new Date().toISOString()}
 
   function renderEncryptionPanel() {
     const enabled = Boolean(encPrefs && encPrefs.enabled);
+    // Having a key without the account-wide switch is a normal resting
+    // state, not an unfinished ceremony: it's what per-note locks need
+    // (docs/encryption.md). The panel reports how many notes are locked and
+    // keeps offering, but never pushes, the all-or-nothing switch.
     const setupOnly = Boolean(encPrefs && encPrefs.salt && !enabled);
     encPanelOff.classList.toggle('hidden', enabled || setupOnly);
     encPanelSetup.classList.toggle('hidden', !setupOnly);
     encPanelOn.classList.toggle('hidden', !enabled);
     encUnlockBtn.classList.toggle('hidden', !encryptionLocked());
     encSetupPanelStatus.textContent = '';
+    if (setupOnly) {
+      const n = (allNotesCache || []).filter((x) => x.encrypted).length;
+      encLockedCount.textContent = encryptionLocked()
+        ? 'This device doesn’t have the key — unlock it to read your encrypted notes.'
+        : n
+          ? `🔒 ${n} note${n === 1 ? '' : 's'} encrypted. Long-press a note to encrypt it or remove it.`
+          : 'Nothing is encrypted yet. Long-press any note and pick 🔒 Encrypt this note.';
+      encCancelSetupBtn.classList.toggle('hidden', n > 0);
+    }
   }
 
-  encSetupBtn.addEventListener('click', () => {
+  // The one-time ceremony: show a fresh recovery key, make the user tick
+  // that they saved it, then record the salt and keep the derived key on this
+  // device. `then` runs once that has succeeded — how "🔒 Encrypt this note"
+  // on an account with no key yet gets the key set up and still ends with
+  // the note it was asked about encrypted (see noteLockMenuItem).
+  let encSetupThen = null;
+  function openEncSetupCeremony(then) {
+    encSetupThen = then || null;
     const key = window.NicoCrypto.generateRecoveryKey();
     encRecoveryKeyEl.textContent = key;
     encRecoveryKeyEl.dataset.key = key;
@@ -15529,7 +15757,9 @@ Generated ${new Date().toISOString()}
     encSetupContinueBtn.disabled = true;
     encSetupStatus.textContent = '';
     encSetupOverlay.classList.remove('hidden');
-  });
+  }
+
+  encSetupBtn.addEventListener('click', () => openEncSetupCeremony(null));
 
   encConfirmSaved.addEventListener('change', () => {
     encSetupContinueBtn.disabled = !encConfirmSaved.checked;
@@ -15538,6 +15768,7 @@ Generated ${new Date().toISOString()}
   function closeEncSetup() {
     encSetupOverlay.classList.add('hidden');
     delete encRecoveryKeyEl.dataset.key;
+    encSetupThen = null;
   }
   encSetupCancelBtn.addEventListener('click', closeEncSetup);
   encSetupOverlay.addEventListener('click', (e) => {
@@ -15555,9 +15786,11 @@ Generated ${new Date().toISOString()}
       const prefs = await api.setupEncryption(salt, ENC_ITERATIONS);
       encPrefs = prefs;
       await saveEncKeyToStore(derived);
-      closeEncSetup();
+      const then = encSetupThen;
+      closeEncSetup(); // clears encSetupThen — hence the local copy above
       renderEncryptionPanel();
-      toast('Encryption set up on this device.');
+      if (then) await then();
+      else toast('Encryption set up on this device. Long-press any note to 🔒 encrypt it.');
     } catch (err) {
       encSetupStatus.textContent = err.message || 'Could not set up encryption.';
       encSetupContinueBtn.disabled = false;
@@ -15567,8 +15800,8 @@ Generated ${new Date().toISOString()}
   encCancelSetupBtn.addEventListener('click', async () => {
     if (
       !(await confirmDialog(
-        'Cancel encryption setup? Nothing has been encrypted yet — this just forgets the recovery key.',
-        { confirmLabel: 'Cancel setup' }
+        'Forget the recovery key? Nothing of yours is encrypted, so nothing is lost — you can set a new key up later.',
+        { confirmLabel: 'Forget the key' }
       ))
     ) {
       return;
@@ -15582,7 +15815,7 @@ Generated ${new Date().toISOString()}
     encKey = null;
     if (store && currentUser) store.setMeta(ENC_KEY_META(), null).catch(() => {});
     renderEncryptionPanel();
-    toast('Encryption setup cancelled.');
+    toast('Recovery key forgotten.');
   });
 
   // Fetches every note's plaintext, encrypts each with this device's key, and
@@ -15592,10 +15825,16 @@ Generated ${new Date().toISOString()}
     if (!encKey) throw new Error('this device is missing its key');
     const rows = await fetch('/api/notes/full').then((r) => (r.ok ? r.json() : []));
     const items = await Promise.all(
-      rows.map(async (r) => ({
-        id: r.id,
-        content: await window.NicoCrypto.encryptText(encKey, r.content || ''),
-      }))
+      rows
+        // Already-locked notes (docs/encryption.md) are already ciphertext —
+        // encrypting their stored text again would wrap one ncv1: blob in
+        // another and lose the real content. migrate() stamps every
+        // personal note's flag itself, so leaving them out is enough.
+        .filter((r) => !window.NicoCrypto.isEncrypted(r.content))
+        .map(async (r) => ({
+          id: r.id,
+          content: await window.NicoCrypto.encryptText(encKey, r.content || ''),
+        }))
     );
     await api.migrateEncryption(items);
     encPrefs = await api.getEncryptionPrefs();
@@ -15607,7 +15846,7 @@ Generated ${new Date().toISOString()}
       return;
     }
     const ok = await confirmDialog(
-      'Encrypt every existing note now? This re-encrypts all your note text so the server can no longer read it. There is no way to undo this without your recovery key.',
+      'Encrypt every note now? All your note text — and every note you write from here on — becomes unreadable to the server, and to any device without your recovery key. Individual notes can no longer be left unencrypted.',
       { confirmLabel: 'Encrypt my notes' }
     );
     if (!ok) return;
@@ -15648,12 +15887,16 @@ Generated ${new Date().toISOString()}
     encUnlockStatus.textContent = 'Unlocking…';
     try {
       const derived = await window.NicoCrypto.deriveKey(typed, encPrefs.salt, encPrefs.iterations);
-      // Verify against a real note rather than trusting the derivation
-      // blindly — a wrong recovery key still produces *a* key, just one that
-      // can't decrypt anything real. Nothing to verify against yet (no notes)
-      // just accepts it.
+      // Verify against a real piece of ciphertext rather than trusting the
+      // derivation blindly — a wrong recovery key still produces *a* key,
+      // just one that can't decrypt anything real. It has to be an encrypted
+      // row: with per-note locks (docs/encryption.md) most notes on the
+      // account are plaintext, and handing one of those to decryptText would
+      // fail for the wrong reason. Nothing encrypted to verify against yet
+      // just accepts the key.
       const rows = await fetch('/api/notes/full').then((r) => (r.ok ? r.json() : []));
-      if (rows.length) await window.NicoCrypto.decryptText(derived, rows[0].content);
+      const sample = rows.find((r) => window.NicoCrypto.isEncrypted(r.content));
+      if (sample) await window.NicoCrypto.decryptText(derived, sample.content);
       await saveEncKeyToStore(derived);
       closeEncUnlock();
       renderEncryptionPanel();

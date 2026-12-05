@@ -452,10 +452,10 @@ function hierarchyParents(db, userId, shareId) {
 // Delegates to notes.js's scope-aware searchScoped.
 function searchShare(db, userId, shareId, opts) {
   requireMember(shareId, userId);
-  // The *viewing* user's own encryption prefs — see searchScoped's doc
-  // comment on why a share doesn't reason about per-contributor encryption.
-  const encrypted = encryption.getPrefs(db, userId).enabled;
-  return searchScoped(db, { shareId }, opts, encrypted);
+  // No encryption argument: searchScoped drops a snippet per row whose own
+  // content is ciphertext, so a share needs no view of anyone's keys — see
+  // its doc comment.
+  return searchScoped(db, { shareId }, opts);
 }
 
 // The header search's cross-space half: every space this user is a member
@@ -463,7 +463,6 @@ function searchShare(db, userId, shareId, opts) {
 // spaces in name order, every row tagged shareId/shareTitle. The client puts
 // its own scope first and merges in the local personal search.
 function searchAllShares(db, userId, opts) {
-  const encrypted = encryption.getPrefs(db, userId).enabled;
   const shares = db
     .prepare(
       `SELECT s.id, s.title FROM shares s JOIN share_members sm ON sm.share_id = s.id
@@ -472,7 +471,7 @@ function searchAllShares(db, userId, opts) {
     .all(userId);
   const out = [];
   for (const sh of shares) {
-    for (const r of searchScoped(db, { shareId: sh.id }, opts, encrypted)) {
+    for (const r of searchScoped(db, { shareId: sh.id }, opts)) {
       out.push({ ...r, shareId: sh.id, shareTitle: sh.title });
     }
   }
